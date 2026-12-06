@@ -117,6 +117,28 @@ jobs:
           fi
           echo "Validated: settings homepage has a navigation row targeting .dictUpdate"
 
+      # 3.2.18: the dict manifest fetch must bypass the device URLCache.
+      # Field evidence: the manifest response carried a long CDN
+      # max-age, the app compared the stale cached manifest and
+      # reported "up to date" without any request reaching the server.
+      # The fix is request-scoped (fetchData only); the pack download
+      # keeps the default policy, so the policy string must appear
+      # exactly once in the service file.
+      - name: Validate dict manifest fetch bypasses URLCache (3.2.18)
+        run: |
+          set -euo pipefail
+          f="Packages/HamsteriOS/Sources/Services/DictUpdateService.swift"
+          count="$(grep -c 'reloadIgnoringLocalCacheData' "$f" || true)"
+          if [[ "$count" != "1" ]]; then
+            echo "::error::DictUpdateService.swift must set .reloadIgnoringLocalCacheData exactly once (manifest fetch only), found $count"
+            exit 1
+          fi
+          if ! grep -Eq 'request\.cachePolicy = \.reloadIgnoringLocalCacheData' "$f"; then
+            echo "::error::DictUpdateService.swift does not assign the cache policy on the manifest request"
+            exit 1
+          fi
+          echo "Validated: dict manifest fetch ignores the local URLCache (request-scoped)"
+
       - name: Create and boot iPhone 16 Pro Max with iOS 26.2
         run: |
           set -euo pipefail

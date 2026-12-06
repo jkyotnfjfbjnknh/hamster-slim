@@ -31,7 +31,15 @@ public final class URLSessionDictUpdateTransport: DictUpdateTransport {
   }
 
   public func fetchData(from url: URL) async throws -> Data {
-    let (data, response) = try await session.data(from: url)
+    // 3.2.18: 清单请求必须绕过设备本地 URLCache。实证：清单响应带了
+    // CDN 给的长 max-age，URLCache 咬住旧清单后，点「检查更新」时
+    // 服务器 access log 无请求到达，App 拿缓存里的旧清单比对、误判
+    // 已是最新。故只在这一发请求上显式设 reloadIgnoringLocalCacheData
+    // （请求级，不动 session 的全局配置）；词库包下载 downloadFile
+    // 保持默认策略不变。CI 有源码级断言把住本行（恰好出现一次）。
+    var request = URLRequest(url: url)
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    let (data, response) = try await session.data(for: request)
     try Self.requireSuccess(response)
     return data
   }
