@@ -126,6 +126,14 @@ public class KeyboardContext: ObservableObject {
    */
   public private(set) lazy var keyboardType = KeyboardType.chinese(.lowercased)
 
+  /// 初始键盘类型是否只是「配置没读到时的硬编码默认（中文 26 键）」。
+  /// 无 App Group 时 build/hamster.plist 由键盘本地准备在引擎启动阶段
+  /// 才写好（见 RimeContext.prepareKeyboardLocalDataIfNeeded），context
+  /// 初始化时读不到配置、初始类型只能先落默认 26 键；配置就绪后由
+  /// refreshInitialKeyboardTypeFromConfiguration() 改判回配置值。
+  /// 用户手动切过键盘（setKeyboardType 被调用）即清掉，不再改判。
+  private var keyboardTypeIsUnconfiguredDefault = false
+
   /// 主键盘类型栈：用来做返回主键盘的栈结构
   private lazy var primaryKeyboardStack = [KeyboardType]()
 
@@ -281,6 +289,9 @@ public class KeyboardContext: ObservableObject {
 
     // 初始键盘类型
     self.keyboardType = selectKeyboard
+    // 配置里没给初始类型（多半是 hamster.plist 还没生成、根本没读到配置）时，
+    // 上面的类型只是硬编码默认；记下来，等配置就绪后改判一次。
+    self.keyboardTypeIsUnconfiguredDefault = (hamsterConfiguration?.keyboard?.useKeyboardType == nil)
 
     self.handleInputModeBuilder = { [unowned controller] from, with in
       controller.handleInputModeList(from: from, with: with)
@@ -728,6 +739,9 @@ public extension KeyboardContext {
    设置键盘类型
    */
   func setKeyboardType(_ type: KeyboardType) {
+    // 任何一次显式切换（用户手动切、输入框类型适配等）都算数：
+    // 初始类型不再是「无配置默认」，之后的配置改判不得覆盖它。
+    keyboardTypeIsUnconfiguredDefault = false
     if type.isPrimaryKeyboard(keyboards) {
       // 切换回 selectKeyboard 时，清空键盘 stack
       if type == selectKeyboard {
@@ -740,6 +754,19 @@ public extension KeyboardContext {
     }
     keyboardType = type
     keyboardTypeSubject.send(type)
+  }
+
+  /// 配置在 context 初始化之后才就绪时，把「无配置默认」的初始类型改判
+  /// 为配置指定的初始类型（本项目是中文九宫格）。只改判一次；
+  /// 用户已显式切换过键盘、或配置仍没给出初始类型时什么都不做。
+  /// 由控制器在引擎启动（本地准备已写好 hamster.plist 并重读配置）后调用。
+  func refreshInitialKeyboardTypeFromConfiguration() {
+    guard keyboardTypeIsUnconfiguredDefault else { return }
+    guard let configured = hamsterConfiguration?.keyboard?.useKeyboardType?.keyboardType else { return }
+    keyboardTypeIsUnconfiguredDefault = false
+    guard configured != keyboardType else { return }
+    keyboardType = configured
+    keyboardTypeSubject.send(configured)
   }
 
   /// 返回主键盘

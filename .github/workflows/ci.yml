@@ -59,10 +59,21 @@ jobs:
           set -euo pipefail
           bash ci_scripts/prepare-rime-framework.sh
 
+      # v3.2.9: build the build-time deployer from the pinned XCFramework's
+      # macOS slice (same librime 1.17.0 build as the app's iOS slice), so
+      # dictionary .bin files are precompiled here instead of inside the
+      # keyboard extension on device (extension memory limits made the
+      # on-device deployment jetsam-crash in 3.2.8).
+      - name: Build rime_deployer from pinned XCFramework (macOS slice)
+        run: |
+          set -euo pipefail
+          bash ci_scripts/build-deployer.sh "$RUNNER_TEMP/rime_deployer"
+          echo "RIME_DEPLOYER=$RUNNER_TEMP/rime_deployer" >> "$GITHUB_ENV"
+
       - name: Build fixed offline schema resources
         run: |
           set -euo pipefail
-          bash ci_scripts/build-schema-fixed.sh --third-party-notices Frameworks/CI-licenses/librime-xcframework/third-party-notices.zip
+          bash ci_scripts/build-schema-fixed.sh --deployer "$RIME_DEPLOYER" --third-party-notices Frameworks/CI-licenses/librime-xcframework/third-party-notices.zip
           bash ci_scripts/schema-self-test.sh
 
       - name: Determine build identity
@@ -153,6 +164,9 @@ jobs:
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testHostAppBundleURLFromApp' \
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testResolveHostSharedSupportDirectory' \
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testForceUnavailableOverride' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testPrebuiltBinariesPresentDetection' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testPrepareFailureMarkerLifecycle' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testLocalDeployNotCurrentWithoutBundledData' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify unit tests actually ran and passed
@@ -187,6 +201,63 @@ jobs:
           if missing:
               sys.exit('Required assertion-bearing tests absent or not passed: ' + ', '.join(sorted(missing)))
           print('Verified required passing tests:', ', '.join(sorted(required)))
+          PY
+
+      # v3.2.9 smoke: the iOS (simulator) librime must load the macOS-built
+      # prebuilt .bin directly (no maintenance) and produce candidates for
+      # both rime_ice (26-key) and t9 (9-key). The fixture test in the same
+      # class proves the no-maintenance load path with self-deployed data;
+      # the env-gated test runs against the real CI-built SharedSupport.
+      - name: Run RimeKit prebuilt-deploy smoke tests on iOS simulator
+        env:
+          TEST_RUNNER_HAMSTER_PREBUILT_SHARED_DIR: ${{ runner.temp }}/prebuilt-shared
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/prebuilt-shared" "$RUNNER_TEMP/RimeKitTests.xcresult"
+          mkdir -p "$RUNNER_TEMP/prebuilt-shared"
+          unzip -q Resources/SharedSupport/SharedSupport.zip -d "$RUNNER_TEMP/prebuilt-shared"
+          test -f "$RUNNER_TEMP/prebuilt-shared/build/rime_ice.table.bin"
+          cd Packages/RimeKit
+          xcodebuild -list -json > "$RUNNER_TEMP/RimeKit-schemes.json"
+          cat "$RUNNER_TEMP/RimeKit-schemes.json"
+          scheme="$(python3 - "$RUNNER_TEMP/RimeKit-schemes.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              data = json.load(f)
+          schemes = (data.get('workspace') or data.get('project') or {}).get('schemes', [])
+          for name in ('RimeKit-Package', 'RimeKit'):
+              if name in schemes:
+                  print(name)
+                  break
+          else:
+              sys.exit('No RimeKit Swift package scheme found; smoke testing is blocked')
+          PY
+          )"
+          xcodebuild test \
+            -scheme "$scheme" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
+            -resultBundlePath "$RUNNER_TEMP/RimeKitTests.xcresult" \
+            -parallel-testing-enabled NO \
+            '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testPrebuiltBinsLoadWithoutMaintenance' \
+            '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testCIBuiltPrebuiltDataLoadsWithoutMaintenance' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify RimeKit smoke tests actually ran and passed
+        run: |
+          set -euo pipefail
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/RimeKitTests.xcresult" > "$RUNNER_TEMP/rimekit-test-summary.json"
+          cat "$RUNNER_TEMP/rimekit-test-summary.json"
+          python3 - "$RUNNER_TEMP/rimekit-test-summary.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              summary = json.load(f)
+          # Both smoke tests must have run and passed; a skipped CI
+          # cross-check (env var lost) must fail the build, not pass silently.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 2:
+              sys.exit('RimeKit smoke test summary is not a complete passing run; release blocked')
+          print('Verified RimeKit prebuilt-deploy smoke tests passed')
           PY
 
       - name: Build simulator app
@@ -266,6 +337,24 @@ jobs:
                   if directory == root and info.get('HamsterGitCommit') != short_sha:
                       sys.exit('Wrong or missing HamsterGitCommit in packaged app')
                   print(f'Validated {directory} {version} ({build})')
+              # v3.2.9: the bundled SharedSupport.zip must carry the
+              # build-time precompiled Rime data; the keyboard loads it
+              # via prebuilt_data_dir and never compiles on device.
+              import io
+              shared_entry = root + 'SharedSupport/SharedSupport.zip'
+              if shared_entry not in names:
+                  sys.exit('IPA is missing SharedSupport.zip')
+              with zipfile.ZipFile(io.BytesIO(z.read(shared_entry))) as sz:
+                  snames = set(sz.namelist())
+                  for required_bin in ('build/default.config.bin', 'build/rime_ice.schema.config.bin',
+                                       'build/t9.schema.config.bin', 'build/rime_ice.table.bin',
+                                       'build/rime_ice.prism.bin'):
+                      if required_bin not in snames:
+                          sys.exit(f'IPA SharedSupport.zip is missing prebuilt artifact {required_bin}')
+                  metadata = sz.read('Licenses/BUILD-METADATA.txt').decode() if 'Licenses/BUILD-METADATA.txt' in snames else ''
+                  if 'schema-source-mode=deployed' not in metadata:
+                      sys.exit('IPA SharedSupport.zip was not built in deployed mode')
+              print('Validated prebuilt Rime data inside IPA SharedSupport.zip')
           PY
 
       - name: Upload CI artifacts
@@ -297,7 +386,7 @@ jobs:
             echo
             echo 'This IPA is unsigned and cannot be installed on a physical iPhone without independently signing it and its embedded keyboard extensions.'
             echo 'HamsterSlim build: no simulator screenshots are produced. No physical-device or keyboard-extension UI test was performed.'
-            echo 'Unit tests: selected HamsterKit StringTest, T9Test and AppInfoTest cases.'
+            echo 'Unit tests: selected HamsterKit cases plus RimeKit prebuilt-deploy smoke tests (iOS simulator loads the macOS-built precompiled Rime data without maintenance and produces candidates for rime_ice and t9).'
             echo
             echo 'Direct asset downloads:'
             for asset in "${assets[@]}"; do

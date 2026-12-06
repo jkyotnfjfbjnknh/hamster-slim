@@ -1,13 +1,17 @@
 //
 //  FileManager+KeyboardLocalDeploy.swift
 //
-//  键盘本地部署的数据准备（App Group 不可用时的回退）：
+//  键盘本地数据准备（App Group 不可用时的回退）：
 //  侧载重签常让主 App 与键盘扩展的 App Group 不通，主 App 在自己沙盒里
 //  部署好的 RIME 产物同步不到键盘，键盘引擎拿不到方案、按键原样上屏。
 //  此时键盘改从「包含自己的 .app 包」里取内置数据：appex 位于
 //  Hamster.app/PlugIns/ 下，包内 SharedSupport/ 有 SharedSupport.zip
 //  与 rime-ice.zip（只读），解压到键盘自己的沙盒，再由 RimeContext
-//  在键盘进程里跑一次维护模式部署（见 RimeContext.deployKeyboardLocalDataIfNeeded）。
+//  生成 hamster.plist 并记签名（见 RimeContext.prepareKeyboardLocalDataIfNeeded）。
+//  词库 .bin 由 CI 在构建期用与 App 同版的 librime 预编译好、随
+//  SharedSupport.zip 一起打包（build/ 子目录），键盘进程内只做文件
+//  拷贝，绝不跑 librime 维护部署：v3.2.8 曾在扩展进程里跑全量部署，
+//  编译三大词库时内存冲破扩展上限被 jetsam 反复杀死、iOS 回退系统键盘。
 //  App Group 可用时这条路完全不走（调用方以 AppGroupResolver.isAvailable 把关）。
 //
 
@@ -80,15 +84,52 @@ public extension FileManager {
     "hamster.keyboard.localDeploySignature.v1"
   }
 
-  /// 键盘沙盒里的本地部署是否已就绪且是当前安装包的数据：
-  /// 签名一致，且 Rime/build 里已有编译好的 .bin。任一不满足都要重新备数+部署。
+  /// 键盘沙盒里的本地数据是否已就绪且是当前安装包的数据：
+  /// 签名一致、预编译 .bin 已解压到沙盒 SharedSupport/build、
+  /// 且 Rime/build/hamster.plist 已生成。任一不满足都要重新备数。
   static var keyboardLocalDeployIsCurrent: Bool {
     guard let signature = bundledRimeDataSignature(),
           UserDefaults.standard.string(forKey: keyboardLocalDeploySignatureKey) == signature
     else { return false }
-    let buildDir = sandboxUserDataDirectory.appendingPathComponent("build", isDirectory: true)
+    guard prebuiltBinariesPresent(inSharedSupportDir: sandboxSharedSupportDirectory) else { return false }
+    let plist = sandboxUserDataDirectory.appendingPathComponent("build/hamster.plist")
+    return FileManager.default.fileExists(atPath: plist.path)
+  }
+
+  /// 某个 SharedSupport 目录里是否带着构建期预编译好的词库产物：
+  /// build/ 下同时有 *.table.bin 与 *.prism.bin 才算数（缺一引擎都起不来）。
+  static func prebuiltBinariesPresent(inSharedSupportDir dir: URL) -> Bool {
+    let buildDir = dir.appendingPathComponent("build", isDirectory: true)
     let names = (try? FileManager.default.contentsOfDirectory(atPath: buildDir.path)) ?? []
-    return names.contains { $0.hasSuffix(".bin") }
+    return names.contains { $0.hasSuffix(".table.bin") } && names.contains { $0.hasSuffix(".prism.bin") }
+  }
+
+  // MARK: 本地准备失败标记（防崩溃/重试循环）
+
+  /// 本地准备失败时记录包内数据签名的 key（存键盘自己的 UserDefaults.standard）。
+  static var keyboardLocalPrepareFailureSignatureKey: String {
+    "hamster.keyboard.localPrepareFailureSignature.v1"
+  }
+
+  /// 记下「当前这份包内数据本地准备失败过」。签名随包变化才重试，
+  /// 避免坏包让每次键盘弹出都重复一遍注定失败的准备流程。
+  static func markKeyboardLocalPrepareFailed() {
+    UserDefaults.standard.set(bundledRimeDataSignature() ?? "unavailable",
+                              forKey: keyboardLocalPrepareFailureSignatureKey)
+  }
+
+  /// 本地准备成功后清掉失败标记。
+  static func clearKeyboardLocalPrepareFailure() {
+    UserDefaults.standard.removeObject(forKey: keyboardLocalPrepareFailureSignatureKey)
+  }
+
+  /// 当前安装包的数据是否已在本地准备上失败过。
+  /// 包内签名读不到时只要有标记就算失败（连包内数据都定位不到，不必重试）。
+  static var keyboardLocalPrepareFailedForCurrentBundle: Bool {
+    guard let stored = UserDefaults.standard.string(forKey: keyboardLocalPrepareFailureSignatureKey)
+    else { return false }
+    guard let signature = bundledRimeDataSignature() else { return true }
+    return stored == signature
   }
 
   /// 本地部署成功后由调用方记下当前包内数据签名。
@@ -131,12 +172,13 @@ public extension FileManager {
   }
 
   /// 把安装包内置数据解压到键盘沙盒：
-  /// SharedSupport.zip -> 沙盒 SharedSupport（大词库源在这边，部署时引擎跨
-  /// user_data_dir -> shared_data_dir 两级解析）；rime-ice.zip -> 沙盒 Rime
+  /// SharedSupport.zip -> 沙盒 SharedSupport（大词库源与构建期预编译的
+  /// build/*.bin 都在这边，引擎运行时跨 user_data_dir -> shared_data_dir
+  /// 两级解析、编译产物走 prebuilt 回退）；rime-ice.zip -> 沙盒 Rime
   /// 用户目录（方案与小词库）。解压用 ZIPFoundation 逐条目落盘，不整包读内存。
   /// 用户目录整目录替换前先把学习词库挪到暂存区，解压完放回，
-  /// 覆盖安装新版重新部署不丢已学到的词。
-  /// 本函数只备源文件；编译 .bin 的 RIME 部署由 RimeContext 随后执行。
+  /// 覆盖安装新版重新备数不丢已学到的词。
+  /// 本函数只备文件，不跑任何 librime 编译。
   static func prepareKeyboardLocalRimeData() throws {
     let fm = FileManager.default
     guard let hostDir = hostAppSharedSupportDirectory else {

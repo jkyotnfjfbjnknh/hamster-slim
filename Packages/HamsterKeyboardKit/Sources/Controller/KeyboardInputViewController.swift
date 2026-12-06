@@ -1178,7 +1178,10 @@ private extension KeyboardInputViewController {
           // 引擎在跑、build 没变：只重新应用当前方案，
           // 主 App 里切过方案后不用重启键盘也生效。
           let _ = rimeContext.setupRimeInputSchema()
-          await MainActor.run { self.syncRimeSchemaWithKeyboardType() }
+          await MainActor.run {
+            self.keyboardContext.refreshInitialKeyboardTypeFromConfiguration()
+            self.syncRimeSchemaWithKeyboardType()
+          }
           await self.applyKeyboardPreferences(configuration)
           await self.reportPopupLatency(startTime: popupStart, enabled: showPopupLatency)
           return
@@ -1209,6 +1212,13 @@ private extension KeyboardInputViewController {
       // 该参数在现有实现中选择 UserData 路径，并非此处报告系统权限。
       // 即使其他复用此控制器的扩展拥有完全访问，也始终使用扩展私有目录。
       await rimeContext.start(hasFullAccess: false)
+
+      // v3：无 App Group 时 build/hamster.plist 是在 start() 的键盘本地
+      // 准备里刚写好的，context 初始化时还读不到、初始类型落到了默认
+      // 26 键；这里重读配置并改判一次，首次弹出也能直接落在配置的
+      // 初始键盘（九宫格）上，用户手动切过键盘时改判自动让路。
+      let _ = await self.reloadKeyboardConfiguration()
+      await MainActor.run { self.keyboardContext.refreshInitialKeyboardTypeFromConfiguration() }
 
       let simplifiedModeKey = configuration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
       await rimeContext.syncTraditionalSimplifiedChineseMode(simplifiedModeKey: simplifiedModeKey)

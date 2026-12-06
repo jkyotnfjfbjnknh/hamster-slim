@@ -52,4 +52,39 @@ final class KeyboardLocalDeployTest: XCTestCase {
     XCTAssertNil(AppGroupResolver.resolvedGroupURL)
     XCTAssertNil(AppGroupResolver.resolvedGroupName)
   }
+
+  /// 预编译产物探测：build/ 下必须同时有 *.table.bin 与 *.prism.bin 才算齐。
+  func testPrebuiltBinariesPresentDetection() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("KeyboardLocalDeployTest-\\(UUID().uuidString)")
+    let sharedDir = root.appendingPathComponent("SharedSupport")
+    let buildDir = sharedDir.appendingPathComponent("build")
+    try fm.createDirectory(at: buildDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    XCTAssertFalse(FileManager.prebuiltBinariesPresent(inSharedSupportDir: sharedDir))
+    fm.createFile(atPath: buildDir.appendingPathComponent("rime_ice.table.bin").path, contents: Data())
+    XCTAssertFalse(FileManager.prebuiltBinariesPresent(inSharedSupportDir: sharedDir))
+    fm.createFile(atPath: buildDir.appendingPathComponent("rime_ice.prism.bin").path, contents: Data())
+    XCTAssertTrue(FileManager.prebuiltBinariesPresent(inSharedSupportDir: sharedDir))
+  }
+
+  /// 失败标记生命周期：没记过时不算失败；记下后当前包算失败；
+  /// 清除后恢复。测试宿主的包里没有方案 zip（签名读不到），
+  /// 标记逻辑走的是「有标记即算失败」的保守分支。
+  func testPrepareFailureMarkerLifecycle() {
+    FileManager.clearKeyboardLocalPrepareFailure()
+    defer { FileManager.clearKeyboardLocalPrepareFailure() }
+    XCTAssertFalse(FileManager.keyboardLocalPrepareFailedForCurrentBundle)
+    FileManager.markKeyboardLocalPrepareFailed()
+    XCTAssertTrue(FileManager.keyboardLocalPrepareFailedForCurrentBundle)
+    FileManager.clearKeyboardLocalPrepareFailure()
+    XCTAssertFalse(FileManager.keyboardLocalPrepareFailedForCurrentBundle)
+  }
+
+  /// 测试宿主包里定位不到内置方案 zip 时，本地数据不可能算「已就绪」。
+  func testLocalDeployNotCurrentWithoutBundledData() {
+    XCTAssertNil(FileManager.bundledRimeDataSignature())
+    XCTAssertFalse(FileManager.keyboardLocalDeployIsCurrent)
+  }
 }

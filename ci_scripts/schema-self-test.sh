@@ -29,6 +29,19 @@ for raw in sys.argv[1:]:
             for required in ("default.yaml", "hamster.yaml", "rime_ice.schema.yaml", "rime_ice.dict.yaml"):
                 assert required in names, (p, required)
             assert any(n.startswith("Licenses/") for n in names), p
-            assert not any(n.endswith((".bin", ".prism.bin", ".table.bin")) for n in names), p
+            # Mode-aware binary check (v3.2.9): CI ships a deployer-built
+            # archive whose build/ holds the precompiled dictionaries the
+            # keyboard loads at runtime; a source-only archive must have
+            # none. The mode is recorded in Licenses/BUILD-METADATA.txt.
+            metadata = z.read("Licenses/BUILD-METADATA.txt").decode() if "Licenses/BUILD-METADATA.txt" in names else ""
+            mode = next((line.split("=", 1)[1] for line in metadata.splitlines()
+                         if line.startswith("schema-source-mode=")), "source-only")
+            if mode.startswith("deployed"):
+                for required_bin in ("build/default.config.bin", "build/rime_ice.schema.config.bin",
+                                     "build/t9.schema.config.bin", "build/rime_ice.table.bin",
+                                     "build/rime_ice.prism.bin"):
+                    assert required_bin in names, (p, required_bin)
+            else:
+                assert not any(n.endswith((".bin", ".prism.bin", ".table.bin")) for n in names), p
 print("schema-self-test: PASS")
 PY

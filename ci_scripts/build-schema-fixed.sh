@@ -160,6 +160,14 @@ MODE="source-only"
 if [ -n "$DEPLOYER" ]; then
   MODE="deployed-by-supplied-1.17-deployer"
   "$DEPLOYER" --build "$WORK/user" "$WORK/shared" "$WORK/shared/build"
+  # The whole point of deployer mode: prebuilt binaries the keyboard can
+  # load at runtime without compiling anything on device (extension
+  # memory limits make on-device deployment crash; see v3.2.9 notes).
+  # Fail loudly if the deployer did not produce the core artifacts.
+  for f in default.config.bin rime_ice.schema.config.bin t9.schema.config.bin \
+           rime_ice.table.bin rime_ice.prism.bin; do
+    [ -s "$WORK/shared/build/$f" ] || die "deployer did not produce build/$f"
+  done
 fi
 if [ -n "$THIRD_PARTY_NOTICES" ]; then
   mkdir -p "$WORK/shared/Licenses"
@@ -198,6 +206,7 @@ with zipfile.ZipFile(shared) as z:
     if not any(n.startswith('Licenses/') for n in names): raise SystemExit('license payload missing')
     has_bin = any(n.endswith(('.bin', '.prism.bin', '.table.bin')) for n in names)
     if mode == 'source-only' and has_bin: raise SystemExit('source-only archive unexpectedly contains generated binaries')
+    if mode != 'source-only' and not has_bin: raise SystemExit('deployed archive is missing generated binaries')
 print(f'validated {mode}: {shared} and {ice}')
 PY
 printf '%s\n' "Wrote $OUT/SharedSupport.zip" "Wrote $OUT/rime-ice.zip" "Mode: $MODE"
