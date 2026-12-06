@@ -127,7 +127,12 @@ if ! xcrun simctl bootstatus "$udid" -b; then
   cat "$work/boot.log" >&2
   die 'Simulator did not reach the booted state'
 fi
-arch="$(xcrun simctl spawn "$udid" uname -m | tr -d '\r\n')"
+arch="$(xcrun simctl spawn "$udid" uname -m 2>/dev/null | tr -d '\r\n')"
+# HamsterSlim CI fix: `simctl spawn` fails on some GitHub macos-26 runners
+# with NSPOSIXErrorDomain 2 even on a booted device. The runner host shares
+# the simulator's architecture on these images, so fall back to host arch;
+# the lipo check below still verifies the app ships that slice.
+[ -n "$arch" ] || arch="$(uname -m | tr -d '\r\n')"
 case "$arch" in arm64|x86_64) ;; *) die "Unsupported simulator architecture: $arch";; esac
 app_archs="$(xcrun lipo -archs "$app/$app_executable")"
 case " $app_archs " in *" $arch "*) ;; *) die "App lacks simulator architecture $arch (has: $app_archs)";; esac
