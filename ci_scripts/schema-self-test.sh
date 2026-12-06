@@ -39,7 +39,8 @@ for raw in sys.argv[1:]:
             if mode.startswith("deployed"):
                 for required_bin in ("build/default.yaml", "build/rime_ice.schema.yaml",
                                      "build/t9.schema.yaml", "build/rime_ice.table.bin",
-                                     "build/rime_ice.prism.bin"):
+                                     "build/rime_ice.prism.bin", "build/melt_eng.prism.bin",
+                                     "build/melt_eng_t9.prism.bin"):
                     assert required_bin in names, (p, required_bin)
             else:
                 assert not any(n.endswith((".bin", ".prism.bin", ".table.bin")) for n in names), p

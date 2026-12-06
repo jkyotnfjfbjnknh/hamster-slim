@@ -349,7 +349,8 @@ jobs:
                   snames = set(sz.namelist())
                   for required_bin in ('build/default.yaml', 'build/rime_ice.schema.yaml',
                                        'build/t9.schema.yaml', 'build/rime_ice.table.bin',
-                                       'build/rime_ice.prism.bin'):
+                                       'build/rime_ice.prism.bin', 'build/melt_eng.prism.bin',
+                                       'build/melt_eng_t9.prism.bin'):
                       if required_bin not in snames:
                           sys.exit(f'IPA SharedSupport.zip is missing prebuilt artifact {required_bin}')
                   metadata = sz.read('Licenses/BUILD-METADATA.txt').decode() if 'Licenses/BUILD-METADATA.txt' in snames else ''
