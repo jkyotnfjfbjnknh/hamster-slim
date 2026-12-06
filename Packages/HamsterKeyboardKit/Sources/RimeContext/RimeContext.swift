@@ -440,6 +440,9 @@ public extension RimeContext {
     // 预部署版词库表只在 SharedSupport/build 里、部署器不会写进用户 build，
     // 组模式键盘又只认组 Rime/build——把缺的产物补齐（见该函数头注）。
     try FileManager.completeAppGroupRimeBuildFromSharedSupport()
+    // 词库更新（3.2.15）：上面的同步刚用安装包内置数据重刷了组目录，
+    // 已下载的词库包要在此盖回去，否则重新部署会把更新冲回内置版。
+    FileManager.applyInstalledDictPackOverlay()
   }
 
   /// 键盘本地数据准备：仅键盘扩展在 App Group 不可用时调用（见 start）。
@@ -554,6 +557,8 @@ public extension RimeContext {
     try FileManager.syncSandboxUserDataDirectoryToAppGroup(override: true)
     // 同 deployment()：补齐组 Rime/build 缺的预部署词库表。
     try FileManager.completeAppGroupRimeBuildFromSharedSupport()
+    // 同 deployment()：已下载的词库包盖回去，重置不冲掉词库更新。
+    FileManager.applyInstalledDictPackOverlay()
   }
 
   var isRunning: Bool {

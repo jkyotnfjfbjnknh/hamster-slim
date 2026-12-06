@@ -27,6 +27,7 @@ enum DoubaoPages {
     case .privacyMode: return DoubaoPrivacyModeViewController()
     case .systemPermission: return DoubaoSystemPermissionViewController()
     case .debugOptions: return DoubaoDebugOptionsViewController()
+    case .dictUpdate: return DoubaoDictUpdateViewController()
     default: return nil
     }
   }
@@ -449,7 +450,7 @@ final class DoubaoPermissionListViewController: DoubaoFormViewController {
   override func buildContent() {
     let items: [(String, String)] = [
       ("允许完全访问（可选）", "只用于按键振动和按键音。不开也能正常打字；键盘始终使用自己的私有目录，不读写共享数据。"),
-      ("网络", "键盘不联网。主 App 只在打开时查询 GitHub 上本项目是否有新版本（不上传任何内容），没有其他联网功能。"),
+      ("网络", "键盘不联网。主 App 只在你于「词库更新」页填入清单地址、并手动点「检查更新」时，才会按你填的地址下载词库包；不填地址则不发出任何网络请求，没有其他联网功能。"),
       ("文件", "只在你导入/导出输入方案、备份与恢复、文件管理时，访问你自己选择的文件。"),
     ]
     for (title, detail) in items {

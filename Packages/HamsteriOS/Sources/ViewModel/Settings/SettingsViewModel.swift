@@ -39,17 +39,22 @@ public class SettingsViewModel: ObservableObject {
     }
   }
 
-  /// 键盘扩展的 bundle id（project.pbxproj 里两处一致）。
-  private static let keyboardExtensionBundleID = "dev.fuxiao.app.Hamster.HamsterKeyboard"
-
   /// 键盘是否已启用：主 App 自己遍历 UITextInputMode.activeInputModes 查扩展 bundle id。
   /// UITextInputMode 没有公开的 identifier 属性，用 KVC 取 "identifier" 再比对。
   /// 本 App 走未签名 IPA 分发、不上架 App Store，可以用这招。
   /// （旧的心跳标记已删：无完全访问时键盘写不进组容器，那条路不通。）
+  /// 3.2.15 修复：旧实现把 identifier 与写死的 bundle id 全等比对，侧载
+  /// 安装时 SideStore 会重写 bundle id（团队标识缀在原 id 之后），名单里
+  /// 的 id 与写死原文永远对不上、恒报未启用。判读逻辑改走
+  /// KeyboardEnabledCheck：候选 id 以已安装 appex 的真实 id 为准，
+  /// 并接受团队后缀形态。首页「键盘未启用」横幅与本页共用此判据。
   var isKeyboardEnabled: Bool {
-    UITextInputMode.activeInputModes.contains { mode in
-      (mode.value(forKey: "identifier") as? String) == Self.keyboardExtensionBundleID
-    }
+    let identifiers = UITextInputMode.activeInputModes
+      .compactMap { $0.value(forKey: "identifier") as? String }
+    return KeyboardEnabledCheck.isEnabled(
+      activeModeIdentifiers: identifiers,
+      candidateBundleIDs: KeyboardEnabledCheck.candidateBundleIDs()
+    )
   }
 
   var keyboardStatusText: String {
@@ -249,14 +254,15 @@ public class SettingsViewModel: ObservableObject {
             self.mainViewModel.subViewSubject.send(.backup)
           }
         ),
-        // 词库在线更新：本期仅保留接口（见 DictUpdateService 占位存根），
-        // 入口置灰展示，不发任何网络请求；后期接入 o2 词库分发后启用。
+        // 词库更新（3.2.15）：地址由用户自己在词库更新页填入，
+        // App 不内置任何地址；不填则功能休眠、零网络调用。
         .init(
           icon: UIImage(systemName: "arrow.triangle.2.circlepath")!,
           text: "词库更新",
-          secondaryText: "即将推出",
-          accessoryType: .none,
-          type: .settings
+          accessoryType: .disclosureIndicator,
+          navigationAction: { [unowned self] in
+            self.mainViewModel.subViewSubject.send(.dictUpdate)
+          }
         ),
       ]),
       SettingSectionModel(title: "RIME", items: [

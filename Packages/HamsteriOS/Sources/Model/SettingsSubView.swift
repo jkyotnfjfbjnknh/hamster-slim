@@ -61,6 +61,8 @@ public enum SettingsSubView: String {
   case systemPermission
   /// 调试选项
   case debugOptions
+  /// 词库更新（3.2.15，用户自填地址）
+  case dictUpdate
 
 
   /// 空页面

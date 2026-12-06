@@ -27,6 +27,6 @@ let package = Package(
       path: "Sources"),
     .testTarget(
       name: "HamsterKitTests",
-      dependencies: ["HamsterKit"],
+      dependencies: ["HamsterKit", "ZIPFoundation"],
       path: "Tests"),
   ])

@@ -1,56 +1,138 @@
 //
 //  DictUpdateService.swift
-//  HamsterSlim
+//  HamsteriOS
 //
-//  词库在线更新的接口占位（本期只保留接口，不实现下载）。
+//  词库更新服务（3.2.15 正式实现，取代原占位存根）。
 //
-//  后期接入方案（预留）：
-//  - 甲骨文 o2 上以静态文件分发词库包：manifest.json（版本号 + 包 URL + SHA-256）
-//    与词库 zip 包并列放在同一目录下；
-//  - 主 App 启动/手动触发时拉 manifest，比对本地词库版本，有新版才下载 zip，
-//    校验 SHA-256 后解压到沙盒 SharedSupport / userData 并触发 RIME 重新部署。
-//
-//  本文件当前不发起任何网络请求：checkForUpdates() 只返回 .notImplemented。
+//  皇上定调：
+//  - 下载链接绝不写在代码里：App 不带任何默认地址，清单地址由用户
+//    在设置页自己填入（存 App Group 共享记号区）；不填则功能休眠、
+//    零网络调用。本文件没有任何 URL 常量。
+//    （历史注记：原存根里曾写定一个清单地址常量，因本仓库公开且已
+//    进 git 历史，该地址视为已泄露、永久作废，永不得用作真实词库
+//    清单地址；此处删除常量只是止损。详见 FIX-REPORT v7 一节。）
+//  - 联网只在主 App、只手动触发：本服务只有设置页按钮一条调用链，
+//    无自动检查、无后台轮询；键盘扩展保持零联网。
+//  - 流程：拉清单 → 比版本 → 下载 → SHA-256 校验 → 解包进组内
+//    词库包区 → 走既有部署链（deployment() 末尾会把词库包盖回组内
+//    build）→ 成功后才更新版本记录。全程失败可恢复：哈希不符直接
+//    丢弃；部署失败回滚到旧词库包；不留半成品。
 //
 
 import Foundation
+import HamsterKit
 
-/// 词库更新检查结果（占位定义，后期扩展）
-public enum DictUpdateCheckResult: Equatable {
-  /// 功能尚未接入（当前占位实现固定返回此值）
-  case notImplemented
-  /// 已是最新版本（后期实现）
-  case upToDate(localVersion: String)
-  /// 有新版本可更新（后期实现）
-  case updateAvailable(localVersion: String, remoteVersion: String)
-}
+/// URLSession 传输实现（只存在于主 App 侧；键盘扩展不链接本包）。
+public final class URLSessionDictUpdateTransport: DictUpdateTransport {
+  private let session: URLSession
 
-/// 词库在线更新服务协议（占位接口，后期实现网络与部署逻辑）
-public protocol DictUpdateServiceProtocol {
-  /// 词库分发清单（manifest）的预留地址
-  var manifestURL: URL { get }
-  /// 当前本地词库版本标识（未知时为 nil）
-  var localDictionaryVersion: String? { get }
-  /// 检查更新（异步，后期实现为拉取 manifest 并比对版本）
-  func checkForUpdates() async -> DictUpdateCheckResult
-}
-
-/// 词库在线更新服务（占位存根：不发网络请求、不改本地文件）
-public final class DictUpdateService: DictUpdateServiceProtocol {
-  public static let shared = DictUpdateService()
-
-  /// 预留的词库分发清单地址（甲骨文 o2 静态分发，本期未上线，禁止直接请求）
-  public let manifestURL = URL(string: "https://o2.side.nyc.mn/rime/manifest.json")!
-
-  public private(set) var localDictionaryVersion: String?
-
-  public init(localDictionaryVersion: String? = nil) {
-    self.localDictionaryVersion = localDictionaryVersion
+  public init(session: URLSession = .shared) {
+    self.session = session
   }
 
-  public func checkForUpdates() async -> DictUpdateCheckResult {
-    // TODO(词库更新): 接入 o2 分发后在此拉取 manifestURL 并比对版本；
-    // 当前占位实现不发起任何网络请求。
-    return .notImplemented
+  public func fetchData(from url: URL) async throws -> Data {
+    let (data, response) = try await session.data(from: url)
+    try Self.requireSuccess(response)
+    return data
+  }
+
+  public func downloadFile(from url: URL) async throws -> URL {
+    let (tempURL, response) = try await session.download(from: url)
+    do {
+      try Self.requireSuccess(response)
+    } catch {
+      try? FileManager.default.removeItem(at: tempURL)
+      throw error
+    }
+    // 挪到自己的临时文件名，归引擎所有（引擎用完即删）
+    let dst = FileManager.default.temporaryDirectory
+      .appendingPathComponent("HamsterDictPack-\(UUID().uuidString).zip")
+    try FileManager.default.moveItem(at: tempURL, to: dst)
+    return dst
+  }
+
+  private static func requireSuccess(_ response: URLResponse) throws {
+    guard let http = response as? HTTPURLResponse else {
+      throw DictUpdateError.transportFailed("服务器无响应")
+    }
+    guard (200 ..< 300).contains(http.statusCode) else {
+      throw DictUpdateError.transportFailed("HTTP \(http.statusCode)")
+    }
+  }
+}
+
+/// 词库更新的阶段（设置页状态行按此展示）
+public enum DictUpdatePhase: Equatable {
+  case idle
+  case checking
+  case upToDate(currentVersion: String?)
+  case updateAvailable(version: String)
+  case downloading
+  case verifying
+  case deploying
+  case done(version: String)
+  case failed(message: String)
+}
+
+/// 词库更新编排服务：引擎（HamsterKit）+ 安装器 + 既有部署链。
+/// deploy 闭包由调用方注入（主 App 传 RimeContext.deployment），
+/// 使服务本身不依赖 UI 与具体部署入口。
+public final class DictUpdateService {
+  public static let shared = DictUpdateService()
+
+  private let engine: DictUpdateEngine
+
+  public init(transport: DictUpdateTransport = URLSessionDictUpdateTransport()) {
+    self.engine = DictUpdateEngine(transport: transport)
+  }
+
+  /// 手动触发一次完整更新。阶段变化经 onPhase 回报（在任意线程回调，
+  /// UI 侧需自行切主线程）。失败统一走 .failed，不抛错。
+  public func runManualUpdate(
+    onPhase: @escaping (DictUpdatePhase) -> Void,
+    deploy: () async throws -> Void
+  ) async {
+    onPhase(.checking)
+    do {
+      let outcome = try await engine.checkForUpdate()
+      switch outcome {
+      case .upToDate(let current):
+        onPhase(.upToDate(currentVersion: current))
+
+      case .updateAvailable(let candidate):
+        onPhase(.updateAvailable(version: candidate.manifest.version))
+        onPhase(.downloading)
+        let packFile = try await engine.downloadPack(candidate)
+        defer { try? FileManager.default.removeItem(at: packFile) }
+
+        onPhase(.verifying)
+        let staging = try engine.verifyAndStage(packFile: packFile, manifest: candidate.manifest)
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        onPhase(.deploying)
+        do {
+          try FileManager.installDictPack(
+            stagingDir: staging,
+            version: candidate.manifest.version,
+            sha256: candidate.manifest.pack.sha256
+          )
+          try await deploy()
+        } catch {
+          // 部署失败：词库包回滚到旧版（overlay 一并恢复），版本记录不动
+          FileManager.rollbackDictPack()
+          throw DictUpdateError.installFailed(error.localizedDescription)
+        }
+        DictUpdateStore.recordInstalled(
+          version: candidate.manifest.version,
+          sha256: candidate.manifest.pack.sha256
+        )
+        FileManager.confirmDictPackInstall()
+        onPhase(.done(version: candidate.manifest.version))
+      }
+    } catch let error as DictUpdateError {
+      onPhase(.failed(message: error.localizedDescription))
+    } catch {
+      onPhase(.failed(message: error.localizedDescription))
+    }
   }
 }

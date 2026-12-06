@@ -404,45 +404,9 @@ swipe:
           swipe:
             - direction: up
               action: shortCommand(#上个输入方案)
-    # 中文九宫格滑动设置
-    - keyboardType: chineseNineGrid
-      keys:
-        - action: chineseNineGrid(@/.)
-          swipe:
-            - direction: up
-              action: character(1)
-        - action: chineseNineGrid(ABC)
-          swipe:
-            - direction: up
-              action: character(2)
-        - action: chineseNineGrid(DEF)
-          swipe:
-            - direction: up
-              action: character(3)
-        - action: chineseNineGrid(GHI)
-          swipe:
-            - direction: up
-              action: character(4)
-        - action: chineseNineGrid(JKL)
-          swipe:
-            - direction: up
-              action: character(5)
-        - action: chineseNineGrid(MNO)
-          swipe:
-            - direction: up
-              action: character(6)
-        - action: chineseNineGrid(PQRS)
-          swipe:
-            - direction: up
-              action: character(7)
-        - action: chineseNineGrid(TUV)
-          swipe:
-            - direction: up
-              action: character(8)
-        - action: chineseNineGrid(WXYZ)
-          swipe:
-            - direction: up
-              action: character(9)
+    # 中文九宫格滑动设置：3.2.15 起九宫格各键不上滑数字（原先每个字母键
+    # 上滑出对应数字 1-9，皇上令摘除），故本节不再给 chineseNineGrid
+    # 配置任何按键划动；下滑、长按等其他手势不受影响。
 # 自定义键盘布局
 # 布局文档说明文档：https://github.com/imfuxiao/Hamster/wiki/%E8%87%AA%E5%AE%9A%E4%B9%89%E9%94%AE%E7%9B%98%E5%B8%83%E5%B1%80
 keyboards:
