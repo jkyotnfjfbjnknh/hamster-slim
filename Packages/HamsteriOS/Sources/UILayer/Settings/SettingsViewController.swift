@@ -161,11 +161,6 @@ public class SettingsViewController: DoubaoFormViewController {
 
   override public func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    // App 内更新检查（公开仓库 Releases API，无 token；一天最多查一次、同一版本只提醒一次）。
-    // 模拟器截图（-HamsterDebugPage）时跳过。
-    if Self.debugPage == nil {
-      AppUpdateChecker.shared.checkAndPromptIfNeeded(from: self)
-    }
     Task {
       do {
         try await self.settingsViewModel.loadAppData()
