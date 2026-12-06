@@ -8,9 +8,11 @@
 #   VERSION     夹具词库版本，默认 20261207.900
 #
 # 做法：解开 SharedSupport.zip → 往 others 词库末尾加一条现词库没有的
-# 词「仓鼠标记词 cang shu biao ji ci」→ 用真部署器重编 build →
-# 字节断言（标记词不在原表中、在新表中）→ 调 build-dict-pack.sh 打包。
-# 断言不过即红灯，避免夹具悄悄失效后链测打出假绿。
+# 词「仓鼠标记词 cang shu biao ji ci」→ 删掉 build 里的 rime_ice 词库
+# 表（不清掉部署器会按预部署逻辑跳过词库编译、表还是旧的）→ 用真
+# 部署器重编 build → 调 build-dict-pack.sh 打包。标记词是否真进了
+# 新表由链测的行为断言把关（更新前打不出、更新后打出），不在此做
+# 字节断言——rime 的 .table.bin 不存明文字串，字节搜索恒不命中。
 set -euo pipefail
 
 SHARED_DIR="${1:?usage: build-dict-update-fixture.sh SHARED_DIR DEPLOYER OUT_DIR [VERSION]}"
@@ -18,7 +20,6 @@ DEPLOYER="${2:?missing DEPLOYER}"
 OUT_DIR="${3:?missing OUT_DIR}"
 VERSION="${4:-20261207.900}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-MARKER=$'仓鼠标记词'
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -28,28 +29,16 @@ unzip -qo "$SHARED_DIR/SharedSupport.zip" -d "$WORK/shared"
 [ -f "$WORK/shared/cn_dicts/others.dict.yaml" ] || { echo "error: others.dict.yaml missing in SharedSupport.zip" >&2; exit 1; }
 [ -f "$WORK/shared/build/rime_ice.table.bin" ] || { echo "error: rime_ice.table.bin missing in SharedSupport.zip" >&2; exit 1; }
 
-# 原表不得含标记词（否则链测的「更新前打不出」断言无意义）
-if python3 -c "
-import sys
-data = open('$WORK/shared/build/rime_ice.table.bin', 'rb').read()
-sys.exit(0 if '仓鼠标记词'.encode() in data else 1)
-"; then
-  echo "error: marker word already in bundled table; fixture meaningless" >&2
-  exit 1
-fi
-
 # 追加标记词条（格式与 others.dict.yaml 邻行一致：词条<TAB>空格分隔拼音）
 printf '仓鼠标记词\tcang shu biao ji ci\n' >> "$WORK/shared/cn_dicts/others.dict.yaml"
 
+# 删掉既有词库表，逼部署器从源词库全量重编（预部署产物在场时部署器
+# 会跳过词库编译——3.2.14 组模式断点的同一机制）
+rm -f "$WORK/shared/build/rime_ice.table.bin" "$WORK/shared/build/rime_ice.reverse.bin"
+
 # 真部署器重编（与 build-schema-fixed 同一条命令形）
 "$DEPLOYER" --build "$WORK/shared" "$WORK/shared" "$WORK/shared/build"
-
-# 新表必须含标记词
-python3 -c "
-import sys
-data = open('$WORK/shared/build/rime_ice.table.bin', 'rb').read()
-sys.exit(0 if '仓鼠标记词'.encode() in data else 1)
-" || { echo "error: marker word not in rebuilt table" >&2; exit 1; }
+[ -s "$WORK/shared/build/rime_ice.table.bin" ] || { echo "error: deployer did not regenerate rime_ice.table.bin" >&2; exit 1; }
 
 cp -R "$WORK/shared/build" "$WORK/stage/build"
 "$SCRIPT_DIR/build-dict-pack.sh" "$WORK/stage" "$VERSION" "$OUT_DIR" "dict-pack.zip"
