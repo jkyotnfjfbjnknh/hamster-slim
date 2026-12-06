@@ -97,7 +97,9 @@ final class KeyboardPathEnglishTest: XCTestCase {
     keyboardContext.reloadHamsterConfiguration() // 出现时先重读（此时 plist 可能还没有）
     let rimeContext = RimeContext()
     await rimeContext.start(hasFullAccess: false)
-    XCTAssertTrue(rimeContext.isRunning, "RimeContext engine did not start via the keyboard path")
+    // 注意：RimeKit 的 session 是懒创建的（start 里 createSession 那行
+    // 被注释掉，首次 setSchema/按键时才建），start 返回瞬间 isRunning
+    // 恒为 false，不能在这里断言引擎已运行——以候选为准（下方 nihao 后验）。
     keyboardContext.reloadHamsterConfiguration() // start 备好数据后重读（plist 已生成）
     keyboardContext.refreshInitialKeyboardTypeFromConfiguration()
     let simplifiedKey = keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
@@ -115,6 +117,7 @@ final class KeyboardPathEnglishTest: XCTestCase {
     // 26 键（中文主键盘）：控制器对该类型调 syncT9Schema(false)。
     _ = rimeContext.syncT9Schema(nineGrid: false)
     let nihao = typeAndCollect("nihao")
+    XCTAssertTrue(rimeContext.isRunning, "RimeContext engine is not running after first input via the keyboard path")
     XCTAssertTrue(nihao.contains("你好"), "keyboard path rime_ice: expected 你好, got \(nihao)")
     rimeContext.reset()
     let hello = typeAndCollect("hello")
