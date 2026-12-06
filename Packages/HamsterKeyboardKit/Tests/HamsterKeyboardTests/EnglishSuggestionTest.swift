@@ -50,8 +50,8 @@ final class EnglishSuggestionTest: XCTestCase {
     let index = makeIndex()
     // hel -> hell(4) help(4) hello(5)，同长按字母序
     XCTAssertEqual(index.completions(forTypedWord: "hel"), ["hell", "help", "hello"])
-    // don -> done(4) door(4) don't(5)
-    XCTAssertEqual(index.completions(forTypedWord: "don"), ["done", "door", "don't"])
+    // don -> done(4) don't(5)（door 是 d-o-o，不以 don 开头）
+    XCTAssertEqual(index.completions(forTypedWord: "don"), ["done", "don't"])
     // app -> apple(5) apply(5) application(11)
     XCTAssertEqual(index.completions(forTypedWord: "app"), ["apple", "apply", "application"])
   }
@@ -80,7 +80,7 @@ final class EnglishSuggestionTest: XCTestCase {
     let index = makeIndex()
     XCTAssertEqual(index.completions(forTypedWord: "Hel"), ["Hell", "Help", "Hello"])
     XCTAssertEqual(index.completions(forTypedWord: "HEL"), ["HELL", "HELP", "HELLO"])
-    XCTAssertEqual(index.completions(forTypedWord: "Don"), ["Done", "Door", "Don't"])
+    XCTAssertEqual(index.completions(forTypedWord: "Don"), ["Done", "Don't"])
   }
 
   func testCanonicalCaseKeptForLowercaseInput() {
