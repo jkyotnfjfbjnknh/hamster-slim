@@ -304,7 +304,15 @@ jobs:
           # gh creates a draft first. A failed upload leaves only a draft, not a public release.
           gh release create "$RELEASE_TAG" "${assets[@]}" --draft --target "$GITHUB_SHA" \
             --title "Hamster $MARKETING_VERSION ($BUILD_NUMBER) $SHORT_SHA" --notes-file "$notes" --latest=false
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
+          # HamsterSlim fix: the by-tag endpoint 404s for draft releases
+          # (they are "untagged" until published), which failed runs 3 here.
+          # Resolve the draft's numeric id from the list endpoint instead.
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$RELEASE_TAG\" and .draft)][0].id")"
+          if [ -z "$release_id" ] || [ "$release_id" = "null" ]; then
+            echo '::error::Draft release not found after gh release create'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/release.json"
           python3 - "$RUNNER_TEMP/release.json" "${assets[@]}" <<'PY'
           import json, os, sys
           with open(sys.argv[1]) as f:
@@ -319,7 +327,7 @@ jobs:
                   sys.exit('Missing or invalid uploaded release asset: ' + name)
           PY
           gh release edit "$RELEASE_TAG" --draft=false
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/release.json"
           python3 - "$RUNNER_TEMP/release.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, sys
           with open(sys.argv[1]) as f:
