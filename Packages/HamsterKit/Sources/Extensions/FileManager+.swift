@@ -472,6 +472,34 @@ public extension FileManager {
     try FileManager.copyDirectory(override: override, src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL)
   }
 
+  /// 把组内 SharedSupport/build 里有、而组内 Rime/build 里缺的部署产物补进
+  /// Rime/build（只补缺、不覆盖已部署产物）。
+  /// 背景：本包的 SharedSupport.zip 是 CI 预部署版（build/ 里已含全部 .bin）。
+  /// 主 App 部署时，librime 部署器发现 .table.bin/.reverse.bin 已在 prebuilt
+  /// （= SharedSupport/build）里且不比词库源旧，便跳过词库编译、不把它们写进
+  /// 用户 build（staging），只写编译后的 schema 与 prism。无组模式下键盘的
+  /// prebuilt 正指 SharedSupport/build，运行时回退能找到表；组模式下键盘的
+  /// prebuilt 改指组 Rime/build，组里这份 build 缺全部词库表，引擎便出现
+  /// 「方案能选中、候选恒为零」（3.2.13 真机实证）。部署同步末尾补齐这批
+  /// 产物，让组 Rime/build 与 SharedSupport/build 等价。
+  static func completeAppGroupRimeBuildFromSharedSupport() throws {
+    let fm = FileManager.default
+    let srcBuild = appGroupSharedSupportDirectoryURL.appendingPathComponent("build", isDirectory: true)
+    let dstBuild = appGroupUserDataDirectoryURL.appendingPathComponent("build", isDirectory: true)
+    guard fm.fileExists(atPath: srcBuild.path) else { return }
+    try fm.createDirectory(at: dstBuild, withIntermediateDirectories: true)
+    var completed = 0
+    for name in try fm.contentsOfDirectory(atPath: srcBuild.path) {
+      let dst = dstBuild.appendingPathComponent(name)
+      guard !fm.fileExists(atPath: dst.path) else { continue }
+      try fm.copyItem(at: srcBuild.appendingPathComponent(name), to: dst)
+      completed += 1
+    }
+    if completed > 0 {
+      Logger.statistics.info("rime completeAppGroupRimeBuildFromSharedSupport: copied \(completed) missing build artifacts")
+    }
+  }
+
   /// 将组里主 App 部署好的 RIME 产物同步到键盘沙盒（仅键盘无完全访问时用）。
   /// 只读组目录：同步 build/（已编译的 .bin）、installation.yaml、default.custom.yaml；
   /// 不碰 user.yaml 与 *.userdb，键盘本地的学习数据留在沙盒。

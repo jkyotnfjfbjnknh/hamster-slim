@@ -437,6 +437,9 @@ public extension RimeContext {
     // 将 Sandbox 目录下方案复制到AppGroup下
     try FileManager.syncSandboxSharedSupportDirectoryToAppGroup(override: true)
     try FileManager.syncSandboxUserDataDirectoryToAppGroup(override: true)
+    // 预部署版词库表只在 SharedSupport/build 里、部署器不会写进用户 build，
+    // 组模式键盘又只认组 Rime/build——把缺的产物补齐（见该函数头注）。
+    try FileManager.completeAppGroupRimeBuildFromSharedSupport()
   }
 
   /// 键盘本地数据准备：仅键盘扩展在 App Group 不可用时调用（见 start）。
@@ -549,6 +552,8 @@ public extension RimeContext {
     // 部署后将方案copy至AppGroup下供keyboard使用
     try FileManager.syncSandboxSharedSupportDirectoryToAppGroup(override: true)
     try FileManager.syncSandboxUserDataDirectoryToAppGroup(override: true)
+    // 同 deployment()：补齐组 Rime/build 缺的预部署词库表。
+    try FileManager.completeAppGroupRimeBuildFromSharedSupport()
   }
 
   var isRunning: Bool {
