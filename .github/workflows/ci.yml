@@ -261,6 +261,62 @@ jobs:
           print('Verified RimeKit prebuilt-deploy smoke tests passed')
           PY
 
+      # 3.2.13 keyboard-path check: the v4 RimeKit smoke tests proved the
+      # engine alone produces English candidates on rime_ice, yet a fresh
+      # device install still showed none on the 26-key layout. This step
+      # drives the keyboard's own startup path (HamsterKeyboardKit
+      # RimeContext: forced no-App-Group, bundled prebuilt data staged
+      # into the sandbox, start(hasFullAccess: false), config reload,
+      # syncT9Schema switching) and asserts hello/the on rime_ice plus
+      # the t9 control case, one layer above the engine.
+      - name: Run HamsterKeyboardKit keyboard-path English test on iOS simulator
+        env:
+          TEST_RUNNER_HAMSTER_KEYBOARD_RESOURCES_DIR: ${{ github.workspace }}/Resources/SharedSupport
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/HamsterKeyboardKitTests.xcresult"
+          cd Packages/HamsterKeyboardKit
+          xcodebuild -list -json > "$RUNNER_TEMP/HamsterKeyboardKit-schemes.json"
+          cat "$RUNNER_TEMP/HamsterKeyboardKit-schemes.json"
+          scheme="$(python3 - "$RUNNER_TEMP/HamsterKeyboardKit-schemes.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              data = json.load(f)
+          schemes = (data.get('workspace') or data.get('project') or {}).get('schemes', [])
+          for name in ('HamsterKeyboardKit-Package', 'HamsterKeyboardKit'):
+              if name in schemes:
+                  print(name)
+                  break
+          else:
+              sys.exit('No HamsterKeyboardKit Swift package scheme found; keyboard-path testing is blocked')
+          PY
+          )"
+          xcodebuild test \
+            -scheme "$scheme" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
+            -resultBundlePath "$RUNNER_TEMP/HamsterKeyboardKitTests.xcresult" \
+            -parallel-testing-enabled NO \
+            '-only-testing:HamsterKeyboardKitTests/KeyboardPathEnglishTest/testKeyboardPathEnglishAssociation' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify keyboard-path test actually ran and passed
+        run: |
+          set -euo pipefail
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/HamsterKeyboardKitTests.xcresult" > "$RUNNER_TEMP/keyboard-test-summary.json"
+          cat "$RUNNER_TEMP/keyboard-test-summary.json"
+          python3 - "$RUNNER_TEMP/keyboard-test-summary.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              summary = json.load(f)
+          # The keyboard-path test must have run and passed; a skipped run
+          # (env var lost) must fail the build, not pass silently.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 1:
+              sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
+          print('Verified keyboard-path English test passed')
+          PY
+
       - name: Build simulator app
         run: |
           set -euo pipefail
@@ -308,6 +364,43 @@ jobs:
             --app "$RUNNER_TEMP/Hamster.xcarchive/Products/Applications/Hamster.app" \
             --output "$CI_OUTPUT_DIR/$IPA_NAME"
 
+      # 3.2.13: embed each target's entitlements into its Mach-O so a
+      # sideload signer (SideStore) can read them and register the App
+      # Group. The Xcode build runs with CODE_SIGNING_ALLOWED=NO, so the
+      # archived binaries carry no entitlements blob at all and the group
+      # never gets registered on device (About page: "App Group
+      # unavailable"). package-unsigned-ipa.sh by design rejects any
+      # Mach-O carrying LC_CODE_SIGNATURE, so the embedding runs on the
+      # packaged IPA's binaries instead of the archive: unzip, ldid -S,
+      # verify with ldid -e, re-zip in place. Earlier steps are
+      # untouched; the Validate step below asserts the result.
+      - name: Embed entitlements into IPA binaries (ldid)
+        run: |
+          set -euo pipefail
+          if ! command -v ldid >/dev/null 2>&1; then
+            brew install ldid
+          fi
+          command -v ldid
+          work="$RUNNER_TEMP/entitlements"
+          rm -rf "$work" && mkdir -p "$work/pkg"
+          unzip -q "$CI_OUTPUT_DIR/$IPA_NAME" -d "$work/pkg"
+          app="$work/pkg/Payload/Hamster.app"
+          appex="$app/PlugIns/HamsterKeyboard.appex"
+          app_exe="$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")"
+          appex_exe="$(plutil -extract CFBundleExecutable raw -o - "$appex/Info.plist")"
+          ldid "-S$GITHUB_WORKSPACE/Hamster/Hamster.entitlements" "$app/$app_exe"
+          ldid "-S$GITHUB_WORKSPACE/HamsterKeyboard/HamsterKeyboard.entitlements" "$appex/$appex_exe"
+          ldid -e "$app/$app_exe" | tee "$RUNNER_TEMP/entitlements-app.txt"
+          ldid -e "$appex/$appex_exe" | tee "$RUNNER_TEMP/entitlements-keyboard.txt"
+          for f in "$RUNNER_TEMP/entitlements-app.txt" "$RUNNER_TEMP/entitlements-keyboard.txt"; do
+            grep -q 'com.apple.security.application-groups' "$f" || { echo "::error::entitlements missing application-groups key in $f"; exit 1; }
+            grep -q 'group.dev.fuxiao.app.Hamster' "$f" || { echo "::error::entitlements missing app group id in $f"; exit 1; }
+          done
+          rm -f "$CI_OUTPUT_DIR/$IPA_NAME"
+          (cd "$work/pkg" && zip -qry "$CI_OUTPUT_DIR/$IPA_NAME" Payload)
+          unzip -tq "$CI_OUTPUT_DIR/$IPA_NAME" >/dev/null
+          echo "Embedded entitlements into $IPA_NAME (app + keyboard extension)"
+
       - name: Validate IPA contents and build identity
         run: |
           set -euo pipefail
@@ -338,6 +431,19 @@ jobs:
                   if directory == root and info.get('HamsterGitCommit') != short_sha:
                       sys.exit('Wrong or missing HamsterGitCommit in packaged app')
                   print(f'Validated {directory} {version} ({build})')
+                  # 3.2.13: the ldid step must have embedded an entitlements
+                  # blob carrying the App Group into each executable, or a
+                  # sideload signer cannot register the group on device.
+                  # CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0,
+                  # CSMAGIC_ENTITLEMENTS = 0xfade7171.
+                  binary = z.read(directory + executable)
+                  if b'\xfa\xde\x0c\xc0' not in binary:
+                      sys.exit(f'No embedded code-signature superblob in {directory} executable')
+                  if b'\xfa\xde\x71\x71' not in binary:
+                      sys.exit(f'No entitlements blob in {directory} executable')
+                  if b'com.apple.security.application-groups' not in binary or b'group.dev.fuxiao.app.Hamster' not in binary:
+                      sys.exit(f'App Group missing from entitlements in {directory} executable')
+                  print(f'Validated entitlements (App Group) in {directory} executable')
               # v3.2.9: the bundled SharedSupport.zip must carry the
               # build-time precompiled Rime data; the keyboard loads it
               # via prebuilt_data_dir and never compiles on device.
