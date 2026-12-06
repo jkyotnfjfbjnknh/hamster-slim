@@ -100,6 +100,20 @@ jobs:
           mkdir -p "$CI_OUTPUT_DIR"
           echo "Version $version; build $build_number; commit $short_sha"
 
+      # 3.2.16: the dict-update entry must live on the Doubao-style
+      # settings homepage (SettingsViewController). 3.2.15 added it only
+      # to the legacy SettingsViewModel list, which the homepage never
+      # shows, orphaning the page. Fail fast if the row disappears.
+      - name: Validate settings homepage links the dict-update page (3.2.16)
+        run: |
+          set -euo pipefail
+          f="Packages/HamsteriOS/Sources/UILayer/Settings/SettingsViewController.swift"
+          if ! grep -Eq 'nav\([^)]*\.dictUpdate\)' "$f"; then
+            echo "::error::SettingsViewController.swift has no navigation row targeting .dictUpdate (dict-update page would be orphaned)"
+            exit 1
+          fi
+          echo "Validated: settings homepage has a navigation row targeting .dictUpdate"
+
       - name: Create and boot iPhone 16 Pro Max with iOS 26.2
         run: |
           set -euo pipefail

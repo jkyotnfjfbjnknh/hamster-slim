@@ -120,6 +120,7 @@ public class SettingsViewController: DoubaoFormViewController {
     addNavigationCards([
       nav("常用语", nil, .customPhrase),
       nav("词库管理", nil, .dictionary),
+      nav("词库更新", "下载新词库，地址自填", .dictUpdate),
     ], spacingAfter: 35)
 
     addSectionTitle("隐私与权限", symbol: "lock")
