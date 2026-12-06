@@ -209,6 +209,15 @@ public extension RimeContext {
   func start(hasFullAccess: Bool) async {
     Rime.shared.setNotificationDelegate(self)
 
+    // App Group 不可用（侧载重签常见）：组同步是空转，主 App 部署好的产物
+    // 到不了键盘，键盘沙盒里没有数据、引擎起不来。先从安装包内置数据在
+    // 键盘沙盒里本地部署一份（见 deployKeyboardLocalDataIfNeeded），
+    // 随后的启动路径里组目录本就退回沙盒，traits 自然指向这份部署。
+    // 组可用时完全不走这条路，原逻辑一字不动。
+    if !AppGroupResolver.isAvailable {
+      deployKeyboardLocalDataIfNeeded()
+    }
+
     // 无完全访问：组目录只读。先把主 App 在组里部署好的产物（Rime/build 等）
     // 同步到键盘自己的沙盒，再启动引擎；键盘里不触发部署，
     // 引擎要写的东西（用户词典、日志、user.yaml）全部走键盘沙盒。
@@ -409,6 +418,121 @@ public extension RimeContext {
     // 将 Sandbox 目录下方案复制到AppGroup下
     try FileManager.syncSandboxSharedSupportDirectoryToAppGroup(override: true)
     try FileManager.syncSandboxUserDataDirectoryToAppGroup(override: true)
+  }
+
+  /// 键盘本地部署：仅键盘扩展在 App Group 不可用时调用（见 start）。
+  /// 把主 App deployment() 的部署流程原样搬到键盘沙盒里跑：数据源是安装包
+  /// 内置 zip（FileManager.prepareKeyboardLocalRimeData 解压），部署产物
+  /// （build/*.bin、hamster.plist）也只落在键盘沙盒，不往组里同步。
+  /// 只在包内数据签名变化（覆盖安装新版）或沙盒里还没有部署产物时才跑；
+  /// 部署成功才记签名，失败不记，下次键盘弹出自动重试。
+  /// 注意部署在键盘扩展进程里跑：解压逐条目落盘、本函数不整表读内存，
+  /// 编译交给 librime 维护模式自己流式处理。
+  private func deployKeyboardLocalDataIfNeeded() {
+    guard !FileManager.keyboardLocalDeployIsCurrent else { return }
+
+    do {
+      try FileManager.prepareKeyboardLocalRimeData()
+    } catch {
+      Logger.statistics.error("rime keyboard local data prepare error: \(error.localizedDescription)")
+      return
+    }
+
+    // 部署前处理与主 App deployment() 保持一致（作用对象是键盘沙盒刚解压的
+    // SharedSupport 与配置）。常用语 JSON 在组里，读不到时函数内部静默跳过。
+    try? FileManager.regenerateCustomPhraseFile()
+    let configuration = (try? HamsterConfigurationRepositories.shared.loadConfiguration()) ?? HamsterConfiguration()
+    FileManager.applyGrammarModelToSharedSupport(enabled: configuration.rime?.enableGrammarModel ?? true)
+    FileManager.applyFuzzyPinyinToSharedSupport(options: configuration.rime?.fuzzyPinyin)
+
+    let traits = Rime.createTraits(
+      sharedSupportDir: FileManager.sandboxSharedSupportDirectory.path,
+      userDataDir: FileManager.sandboxUserDataDirectory.path
+    )
+    Rime.shared.start(traits, maintenance: true, fullCheck: true)
+
+    var schemas = Rime.shared.getSchemas().sorted()
+    if schemas.isEmpty {
+      // 检测 default.custom.yaml 文件是否存在，后面解析 schema_list 需要存在此文件
+      let defaultCustomFilePath = FileManager.sandboxUserDataDefaultCustomYaml.path
+      var createDefaultCustomFileHandle = false
+      if !FileManager.default.fileExists(atPath: defaultCustomFilePath) {
+        createDefaultCustomFileHandle = FileManager.default.createFile(atPath: defaultCustomFilePath, contents: nil)
+        Logger.statistics.debug("create file \(defaultCustomFilePath), handled: \(createDefaultCustomFileHandle)")
+      }
+
+      // 此 API 可获取全部方案列表，不经过 schema_list 参数
+      let availableSchemas = Rime.shared.getAvailableRimeSchemas().sorted()
+      // 只有新建 default.custom.yaml 文件才会写 schema_list 参数（同 deployment()）。
+      if createDefaultCustomFileHandle {
+        if Rime.shared.selectRimeSchemas(Self.deployedSchemaIds(available: availableSchemas)) {
+          // 写完 schema_list 参数后需要重新编译方案词库文件
+          Rime.shared.shutdown()
+          Rime.shared.start(traits, maintenance: true, fullCheck: true)
+          schemas = Rime.shared.getSchemas().sorted()
+        } else {
+          Logger.statistics.warning("rime keyboard local deploy: set select rime schemas false")
+        }
+      }
+    } else {
+      // 已部署过但 schema_list 混着别的方案时，收成 rime_ice + t9（同 deployment()）。
+      let targetSchemaIds = Self.deployedSchemaIds(available: Rime.shared.getAvailableRimeSchemas())
+      if schemas.map({ $0.schemaId }).sorted() != targetSchemaIds.sorted(),
+         Rime.shared.getAvailableRimeSchemas().contains(where: { $0.schemaId == "rime_ice" }) {
+        if Rime.shared.selectRimeSchemas(targetSchemaIds) {
+          Rime.shared.shutdown()
+          Rime.shared.start(traits, maintenance: true, fullCheck: true)
+          schemas = Rime.shared.getSchemas().sorted()
+        } else {
+          Logger.statistics.warning("rime keyboard local deploy: set select rime schemas to rime_ice only false")
+        }
+      }
+    }
+
+    // 提前加载 Switcher 切换键（同 deployment()，放在键盘启动阶段会拖慢启动）
+    let hotKeys = Rime.shared.getHotkeys()
+      .split(separator: ",")
+      .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+    if !hotKeys.isEmpty {
+      self.hotKeys = hotKeys
+    }
+    Logger.statistics.info("rime keyboard local deploy switcher hotkeys: \(hotKeys)")
+
+    Rime.shared.shutdown()
+
+    guard !schemas.isEmpty else {
+      Logger.statistics.error("rime keyboard local deploy produced no schemas")
+      return
+    }
+
+    // 方案列表收尾（同 deployment()：与用户已选方案取交集），
+    // 供紧接着的 setupRimeInputSchema 选方案（含九宫格自动切 t9）。
+    self.schemas = schemas
+    var selectSchemas = self.selectSchemas
+    if !selectSchemas.isEmpty {
+      let intersection = Set(schemas).intersection(selectSchemas)
+      if !intersection.isEmpty {
+        selectSchemas = Array(intersection).sorted()
+      } else {
+        selectSchemas = [schemas[0]]
+      }
+    } else {
+      selectSchemas = [schemas[0]]
+    }
+    self.selectSchemas = selectSchemas
+    resetCurrentSchema()
+    resetLatestSchema()
+
+    // 保存配置至沙盒 build/hamster.plist：组不可用时键盘的配置重读路径
+    // （KeyboardContext.reloadHamsterConfiguration）读的正是这份。
+    try? HamsterConfigurationRepositories.shared.saveToPropertyList(
+      config: configuration,
+      path: FileManager.sandboxUserDataDirectory.appendingPathComponent("/build/hamster.plist")
+    )
+
+    // 部署成功才记签名；中途失败不记，下次弹出重试。
+    FileManager.storeKeyboardLocalDeploySignature()
+    Logger.statistics.info("rime keyboard local deploy finished, schemas: \(schemas.map { $0.schemaId })")
   }
 
 

@@ -43,24 +43,34 @@ public enum AppGroupResolver {
     return nil
   }()
 
+  /// 调试/测试开关：置 true，或设环境变量 HAMSTER_FORCE_NO_APP_GROUP=1 时，
+  /// 对外一律报「无可用组」，用来在模拟器/单测里强制走沙盒回退路径验证。
+  /// 只挡对外取值，不改 resolved 本身的计算结果；正常运行不会置位。
+  public static var forceUnavailable = false
+
+  /// 开关是否生效（静态标志与环境变量任一命中即生效）。
+  private static var forceUnavailableActive: Bool {
+    forceUnavailable || ProcessInfo.processInfo.environment["HAMSTER_FORCE_NO_APP_GROUP"] == "1"
+  }
+
   /// 选中的组名；全失败时为 nil（退回沙盒）。
   public static var resolvedGroupName: String? {
-    resolved?.name
+    forceUnavailableActive ? nil : resolved?.name
   }
 
   /// 选中的组容器 URL；全失败时为 nil（退回沙盒）。
   public static var resolvedGroupURL: URL? {
-    resolved?.url
+    forceUnavailableActive ? nil : resolved?.url
   }
 
   /// 是否有可用组。
   public static var isAvailable: Bool {
-    resolved != nil
+    !forceUnavailableActive && resolved != nil
   }
 
   /// 关于页展示用：组名 + 是否可用。
   public static var displayText: String {
-    if let name = resolved?.name {
+    if let name = resolvedGroupName {
       return "\(name)（可用）"
     }
     return "不可用，已退回沙盒"

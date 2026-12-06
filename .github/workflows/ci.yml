@@ -149,6 +149,10 @@ jobs:
             '-only-testing:HamsterKitTests/T9Test/testT9ToPinyin' \
             '-only-testing:HamsterKitTests/AppInfoTest/testVersionBuildAndCommitAreDisplayed' \
             '-only-testing:HamsterKitTests/AppInfoTest/testMissingOrUnexpandedBuildMetadataIsNotReportedAsActual' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testHostAppBundleURLFromAppex' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testHostAppBundleURLFromApp' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testResolveHostSharedSupportDirectory' \
+            '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testForceUnavailableOverride' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify unit tests actually ran and passed
