@@ -163,4 +163,49 @@ final class PrebuiltDeploySmokeTest: XCTestCase {
     XCTAssertTrue(candidates.contains("你好"), "t9: expected 你好 for 64426, got \(candidates)")
     Rime.shared.shutdown()
   }
+
+  /// CI 诊断/回归：英文联想（melt_eng）在两个方案下的真实候选。
+  /// rime_ice（26 键）喂字母 the/hello/word，t9（九键）喂数字 843，
+  /// 全量候选（前 200 个）经 NSLog 打进 CI 日志留证，并断言英文原词在列。
+  /// 背景：真机上九键有英文联想、26 键没有。怀疑 melt_eng.custom.yaml 的
+  /// xlit 字母->数字补丁在编译期把 melt_eng 棱镜的拼写整体转写成数字串，
+  /// 字母输入再也命中不了。本测试用与出货包同源的 CI 预编译数据复现/验收。
+  func testCIBuiltEnglishAssociation() throws {
+    let env = ProcessInfo.processInfo.environment["HAMSTER_PREBUILT_SHARED_DIR"]
+    try XCTSkipUnless(env != nil && !(env!.isEmpty),
+                      "HAMSTER_PREBUILT_SHARED_DIR not set; CI cross-check skipped")
+    let ciShared = URL(fileURLWithPath: env!)
+    let ciBuild = ciShared.appendingPathComponent("build")
+
+    let freshUser = rootDir.appendingPathComponent("en-user")
+    try FileManager.default.createDirectory(at: freshUser, withIntermediateDirectories: true)
+    let traits = Rime.createTraits(
+      sharedSupportDir: ciShared.path,
+      userDataDir: freshUser.path,
+      prebuiltDataDir: ciBuild.path
+    )
+    Rime.shared.start(traits)
+
+    func candidates(_ schema: String, _ input: String) -> [String] {
+      XCTAssertTrue(Rime.shared.setSchema(schema), "setSchema(\(schema)) failed")
+      Rime.shared.cleanComposition()
+      for ch in input {
+        XCTAssertTrue(Rime.shared.inputKey(String(ch)), "inputKey failed for \(ch)")
+      }
+      let all = Rime.shared.candidateListWithIndex(index: 0, andCount: 200).map { $0.text }
+      NSLog("%@", "ENGLISH-ASSOC schema=\(schema) input=\(input) count=\(all.count): \(all.joined(separator: " | "))")
+      Rime.shared.cleanComposition()
+      return all
+    }
+
+    let theIce = candidates("rime_ice", "the")
+    XCTAssertTrue(theIce.contains("the"), "rime_ice: expected English candidate 'the', got \(theIce)")
+    let helloIce = candidates("rime_ice", "hello")
+    XCTAssertTrue(helloIce.contains("hello"), "rime_ice: expected English candidate 'hello', got \(helloIce)")
+    let wordIce = candidates("rime_ice", "word")
+    XCTAssertTrue(wordIce.contains("word"), "rime_ice: expected English candidate 'word', got \(wordIce)")
+    let t9 = candidates("t9", "843")
+    XCTAssertTrue(t9.contains("the"), "t9: expected English candidate 'the' for 843, got \(t9)")
+    Rime.shared.shutdown()
+  }
 }

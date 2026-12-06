@@ -242,6 +242,7 @@ jobs:
             -parallel-testing-enabled NO \
             '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testPrebuiltBinsLoadWithoutMaintenance' \
             '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testCIBuiltPrebuiltDataLoadsWithoutMaintenance' \
+            '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testCIBuiltEnglishAssociation' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify RimeKit smoke tests actually ran and passed
@@ -253,9 +254,9 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               summary = json.load(f)
-          # Both smoke tests must have run and passed; a skipped CI
+          # All smoke tests must have run and passed; a skipped CI
           # cross-check (env var lost) must fail the build, not pass silently.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 2:
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 3:
               sys.exit('RimeKit smoke test summary is not a complete passing run; release blocked')
           print('Verified RimeKit prebuilt-deploy smoke tests passed')
           PY
