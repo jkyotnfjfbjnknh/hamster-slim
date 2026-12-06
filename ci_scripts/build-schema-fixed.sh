@@ -75,6 +75,22 @@ download() {
 download ice "$ICE_REPO" "$ICE_REF" "$ICE_SHA256"
 download prelude "$PRELUDE_REPO" "$PRELUDE_REF" "$PRELUDE_SHA256"
 
+# HamsterSlim: enable English word suggestions on the 9-key (t9) schema.
+# rime-ice's t9.schema.yaml ships the melt_eng translator commented out; its
+# header documents the Hamster recipe: uncomment the translator and drop
+# others/Hamster/melt_eng.custom.yaml (xlit letters -> digits algebra patch)
+# into the config root. Do both here, before the tree is copied to shared/,
+# so SharedSupport.zip and rime-ice.zip stay consistent. (26-key rime_ice
+# already enables melt_eng upstream; nothing to change there.)
+if [ -f "$WORK/src/ice/others/Hamster/melt_eng.custom.yaml" ]; then
+  cp -a "$WORK/src/ice/others/Hamster/melt_eng.custom.yaml" "$WORK/src/ice/melt_eng.custom.yaml"
+fi
+sed -i.bak 's|^    # - table_translator@melt_eng|    - table_translator@melt_eng|' "$WORK/src/ice/t9.schema.yaml"
+rm -f "$WORK/src/ice/t9.schema.yaml.bak"
+grep -Fq '    - table_translator@melt_eng' "$WORK/src/ice/t9.schema.yaml" \
+  || die "t9 melt_eng translator was not enabled"
+[ -f "$WORK/src/ice/melt_eng.custom.yaml" ] || die "melt_eng.custom.yaml missing after Hamster patch copy"
+
 # The application expects a flat Rime shared-data directory. Copy the actual
 # source inputs, not the repository's docs or CI metadata.
 cp -a "$WORK/src/ice"/. "$WORK/shared/"
@@ -114,7 +130,29 @@ for d in "$WORK/shared" "$WORK/src/ice"; do
     "$d"/lua/cn_en_spacer.lua "$d"/lua/en_spacer.lua \
     "$d"/lua/is_in_user_dict.lua "$d"/lua/t9_preedit.lua "$d"/lua/debuger.lua
   rm -rf "$d"/others "$d"/lua/cold_word_drop
+  # HamsterSlim: desktop-frontend configs (Squirrel/Weasel) are never read by
+  # this app, and default.yaml's schema_list keeps only rime_ice + t9 (the
+  # double-pinyin schema files are already deleted above; the app also prunes
+  # schema_list to rime_ice+t9 at deployment time).
+  rm -f "$d"/squirrel.yaml "$d"/weasel.yaml
+  if [ -f "$d/default.yaml" ]; then
+    sed -i.bak '/- schema: double_pinyin/d' "$d/default.yaml"
+    rm -f "$d/default.yaml.bak"
+  fi
 done
+
+# HamsterSlim: slim the user-data zip (rime-ice.zip) only. It is expanded into
+# the Rime user_data_dir, whose dictionary sources duplicate SharedSupport
+# (shared_data_dir) byte for byte (~46 MB raw). librime resolves dictionary
+# source files across user_data_dir -> shared_data_dir, and deployment in the
+# main app builds tables with shared_data_dir = SharedSupport, so the three
+# large cn_dicts sources are dropped from the user tree only. Small tables
+# (8105, others) and every schema/config/lua file stay, so the user tree
+# remains a complete editable config set.
+rm -f "$WORK/src/ice"/cn_dicts/base.dict.yaml \
+  "$WORK/src/ice"/cn_dicts/ext.dict.yaml \
+  "$WORK/src/ice"/cn_dicts/tencent.dict.yaml
+rm -rf "$WORK/src/ice"/.github
 
 # Optional binary deployment. This is deliberately an explicit input because
 # vtable/module registration and generated table formats must match librime.

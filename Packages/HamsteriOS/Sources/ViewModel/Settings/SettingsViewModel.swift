@@ -249,6 +249,15 @@ public class SettingsViewModel: ObservableObject {
             self.mainViewModel.subViewSubject.send(.backup)
           }
         ),
+        // 词库在线更新：本期仅保留接口（见 DictUpdateService 占位存根），
+        // 入口置灰展示，不发任何网络请求；后期接入 o2 词库分发后启用。
+        .init(
+          icon: UIImage(systemName: "arrow.triangle.2.circlepath")!,
+          text: "词库更新",
+          secondaryText: "即将推出",
+          accessoryType: .none,
+          type: .settings
+        ),
       ]),
       SettingSectionModel(title: "RIME", items: [
         .init(
