@@ -164,7 +164,10 @@ if [ -n "$DEPLOYER" ]; then
   # load at runtime without compiling anything on device (extension
   # memory limits make on-device deployment crash; see v3.2.9 notes).
   # Fail loudly if the deployer did not produce the core artifacts.
-  for f in default.config.bin rime_ice.schema.config.bin t9.schema.config.bin \
+  # librime 1.17 compiled configs are flattened YAML under build/, named
+  # like their sources (default.yaml, <schema>.schema.yaml); only the
+  # dictionary tables are binary (.table.bin/.prism.bin).
+  for f in default.yaml rime_ice.schema.yaml t9.schema.yaml \
            rime_ice.table.bin rime_ice.prism.bin; do
     [ -s "$WORK/shared/build/$f" ] || die "deployer did not produce build/$f"
   done

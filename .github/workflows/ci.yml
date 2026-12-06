@@ -346,8 +346,8 @@ jobs:
                   sys.exit('IPA is missing SharedSupport.zip')
               with zipfile.ZipFile(io.BytesIO(z.read(shared_entry))) as sz:
                   snames = set(sz.namelist())
-                  for required_bin in ('build/default.config.bin', 'build/rime_ice.schema.config.bin',
-                                       'build/t9.schema.config.bin', 'build/rime_ice.table.bin',
+                  for required_bin in ('build/default.yaml', 'build/rime_ice.schema.yaml',
+                                       'build/t9.schema.yaml', 'build/rime_ice.table.bin',
                                        'build/rime_ice.prism.bin'):
                       if required_bin not in snames:
                           sys.exit(f'IPA SharedSupport.zip is missing prebuilt artifact {required_bin}')

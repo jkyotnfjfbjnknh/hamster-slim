@@ -37,8 +37,8 @@ for raw in sys.argv[1:]:
             mode = next((line.split("=", 1)[1] for line in metadata.splitlines()
                          if line.startswith("schema-source-mode=")), "source-only")
             if mode.startswith("deployed"):
-                for required_bin in ("build/default.config.bin", "build/rime_ice.schema.config.bin",
-                                     "build/t9.schema.config.bin", "build/rime_ice.table.bin",
+                for required_bin in ("build/default.yaml", "build/rime_ice.schema.yaml",
+                                     "build/t9.schema.yaml", "build/rime_ice.table.bin",
                                      "build/rime_ice.prism.bin"):
                     assert required_bin in names, (p, required_bin)
             else:
