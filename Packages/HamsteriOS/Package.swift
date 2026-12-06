@@ -40,7 +40,7 @@ let package = Package(
         .product(name: "RimeKit", package: "RimeKit"),
       ],
       path: "Sources",
-      exclude: ["UILayer/InputSchema/CloudInputSchema", "UILayer/UploadInputSchema", "ViewModel/UploadInputSchema"],
+      exclude: ["UILayer/InputSchema/CloudInputSchema"],
       resources: [.process("Resources")]
     ),
   ])

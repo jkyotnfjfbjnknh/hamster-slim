@@ -11,10 +11,7 @@ import Foundation
 public enum SettingsSubView: String {
   /// 输入方案页面
   case inputSchema
-  
-  /// 输入方案上传页面
-  case uploadInputSchema
-  
+
   /// 文件管理页面
   case finder
   

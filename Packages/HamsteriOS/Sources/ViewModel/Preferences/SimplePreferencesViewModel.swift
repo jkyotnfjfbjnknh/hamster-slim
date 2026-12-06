@@ -6,7 +6,7 @@
 //  四项都走现有双写通道（configuration + applicationConfiguration），
 //  靠 didSet 异步写进 App Group 的 build/hamster.plist；键盘每次出现时重读。
 //  不适用方案 A 或已废弃功能的设置项：逐项核对过，没有残留行可删——
-//  CloudInputSchema/UploadInputSchema 是 Package.swift 里 exclude 的死文件，
+//  CloudInputSchema 是 Package.swift 里 exclude 的死文件，
 //  无 UI 入口；按键音没有设置行；iCloud 设置页第②步已删。
 //
 
