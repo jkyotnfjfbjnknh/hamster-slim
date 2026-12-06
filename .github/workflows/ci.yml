@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           f="Packages/HamsteriOS/Sources/Services/DictUpdateService.swift"
-          count="$(grep -c 'reloadIgnoringLocalCacheData' "$f" || true)"
+          count="$(grep -cE '\.cachePolicy = \.reloadIgnoringLocalCacheData' "$f" || true)"
           if [[ "$count" != "1" ]]; then
             echo "::error::DictUpdateService.swift must set .reloadIgnoringLocalCacheData exactly once (manifest fetch only), found $count"
             exit 1
