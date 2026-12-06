@@ -219,7 +219,9 @@ final class DictUpdateTest: XCTestCase {
   func testSuccessfulStage() async throws {
     let pack = try makePackZip(extraFiles: ["marker.txt": "marker-a"])
     let stub = StubDictTransport()
-    stub.manifestData = try manifestData(version: "2.0", packFile: pack)
+    // 版本号须高于内置基线 20261207.0（3.2.17 起检查按基线比较，
+    // 旧用的 "2.0" 按点分数值比较反而低于基线，会被判已是最新）
+    stub.manifestData = try manifestData(version: "20261207.2", packFile: pack)
     stub.packSourceFile = pack
     DictUpdateStore.manifestURLString = "https://example.com/manifest.json"
     let engine = DictUpdateEngine(transport: stub)
@@ -244,7 +246,7 @@ final class DictUpdateTest: XCTestCase {
   func testHashMismatchRejected() async throws {
     let pack = try makePackZip()
     let stub = StubDictTransport()
-    stub.manifestData = try manifestData(version: "2.0", packFile: pack, shaOverride: String(repeating: "0", count: 64))
+    stub.manifestData = try manifestData(version: "20261207.2", packFile: pack, shaOverride: String(repeating: "0", count: 64))
     stub.packSourceFile = pack
     DictUpdateStore.manifestURLString = "https://example.com/manifest.json"
     let engine = DictUpdateEngine(transport: stub)
