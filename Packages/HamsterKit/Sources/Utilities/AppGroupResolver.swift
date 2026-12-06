@@ -53,19 +53,46 @@ public enum AppGroupResolver {
     forceUnavailable || ProcessInfo.processInfo.environment["HAMSTER_FORCE_NO_APP_GROUP"] == "1"
   }
 
+  /// 调试/测试开关：置入一个目录后，对外一律报「组可用」且组容器就是它，
+  /// 用来在模拟器/单测里复现组模式全链（模拟器里没有描述文件、真实组选不出来）。
+  /// 静态变量直接置入，或设环境变量 HAMSTER_FORCE_APP_GROUP_DIR=<路径>
+  /// （组名可用静态变量 forcedGroupName / 环境变量 HAMSTER_FORCE_APP_GROUP_NAME 覆盖）。
+  /// 优先级高于 forceUnavailable；只挡对外取值，不改 resolved 本身的计算结果；
+  /// 正常运行永不置位。注意：必须在本进程任何 AppGroupResolver 对外取值 /
+  /// UserDefaults.hamster 访问之前置入（UserDefaults.hamster 是 static let，
+  /// 首访时按当时的组名定死 suite）。
+  public static var forceGroupURL: URL?
+  public static var forcedGroupName = "group.hamster.test.forced"
+
+  /// 当前生效的强制组（静态变量优先，其次环境变量）；未置位时为 nil。
+  private static var forcedGroup: (name: String, url: URL)? {
+    if let url = forceGroupURL {
+      return (name: forcedGroupName, url: url)
+    }
+    let env = ProcessInfo.processInfo.environment
+    if let dir = env["HAMSTER_FORCE_APP_GROUP_DIR"], !dir.isEmpty {
+      return (name: env["HAMSTER_FORCE_APP_GROUP_NAME"] ?? forcedGroupName,
+              url: URL(fileURLWithPath: dir, isDirectory: true))
+    }
+    return nil
+  }
+
   /// 选中的组名；全失败时为 nil（退回沙盒）。
   public static var resolvedGroupName: String? {
-    forceUnavailableActive ? nil : resolved?.name
+    if let forced = forcedGroup { return forced.name }
+    return forceUnavailableActive ? nil : resolved?.name
   }
 
   /// 选中的组容器 URL；全失败时为 nil（退回沙盒）。
   public static var resolvedGroupURL: URL? {
-    forceUnavailableActive ? nil : resolved?.url
+    if let forced = forcedGroup { return forced.url }
+    return forceUnavailableActive ? nil : resolved?.url
   }
 
   /// 是否有可用组。
   public static var isAvailable: Bool {
-    !forceUnavailableActive && resolved != nil
+    if forcedGroup != nil { return true }
+    return !forceUnavailableActive && resolved != nil
   }
 
   /// 关于页展示用：组名 + 是否可用。
