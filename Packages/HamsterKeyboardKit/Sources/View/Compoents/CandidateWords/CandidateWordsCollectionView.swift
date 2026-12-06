@@ -38,6 +38,14 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// 当前用户输入，用来判断滚动候选栏是否滚动到首个首选字
   var currentUserInputKey: String = ""
 
+  /// 3.2.18: 字母布局下 Rime 不喂字，候选栏改由英文联想 store 供数；
+  /// 其余布局与既往一致，只读 rimeContext 的候选。
+  var usesEnglishSuggestions: Bool { keyboardContext.keyboardType.isAlphabetic }
+
+  var displayedSuggestions: [CandidateSuggestion] {
+    usesEnglishSuggestions ? keyboardContext.englishSuggestionStore.candidates : rimeContext.suggestions
+  }
+
   init(
     style: CandidateBarStyle,
     keyboardContext: KeyboardContext,
@@ -143,6 +151,23 @@ public class CandidateWordsCollectionView: UICollectionView {
         changeLayout(state)
       }
       .store(in: &subscriptions)
+
+    // 3.2.18: 英文联想候选变化时刷新（仅字母布局下数据源读它）。
+    keyboardContext.englishSuggestionStore.$candidates
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self, self.usesEnglishSuggestions else { return }
+        self.reloadData()
+      }
+      .store(in: &subscriptions)
+
+    // 3.2.18: 布局切换后数据源换源，立即重载，避免残留上一布局的候选。
+    keyboardContext.keyboardTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.reloadData()
+      }
+      .store(in: &subscriptions)
   }
 
   func changeLayout(_ state: CandidateBarView.State) {
@@ -166,7 +191,7 @@ public class CandidateWordsCollectionView: UICollectionView {
 
 extension CandidateWordsCollectionView: UICollectionViewDataSource {
   public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-    rimeContext.suggestions.count
+    displayedSuggestions.count
   }
 
   public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -174,8 +199,8 @@ extension CandidateWordsCollectionView: UICollectionViewDataSource {
     let showIndex = toolbarConfig?.displayIndexOfCandidateWord
     let showComment = toolbarConfig?.displayCommentOfCandidateWord
     let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CandidateWordCell.identifier, for: indexPath)
-    if let cell = cell as? CandidateWordCell, indexPath.item < rimeContext.suggestions.count {
-      let candidate = rimeContext.suggestions[indexPath.item]
+    if let cell = cell as? CandidateWordCell, indexPath.item < displayedSuggestions.count {
+      let candidate = displayedSuggestions[indexPath.item]
       cell.updateWithCandidateSuggestion(candidate, style: style, showIndex: showIndex, showComment: showComment)
     }
     return cell
@@ -195,6 +220,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 //    }
 //  }
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    if usesEnglishSuggestions { return }
     if indexPath.item + 1 >= rimeContext.suggestions.count {
       rimeContext.nextPage()
     }
@@ -204,6 +230,13 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
+    if usesEnglishSuggestions {
+      // 3.2.18: 英文联想点选 = 删掉已打的部分词、换成所选词（不加空格）。
+      let candidates = keyboardContext.englishSuggestionStore.candidates
+      guard indexPath.item < candidates.count else { return }
+      keyboardContext.englishSuggestionStore.apply(candidates[indexPath.item], to: keyboardContext.textDocumentProxy)
+      return
+    }
     self.rimeContext.selectCandidate(index: indexPath.item)
   }
 
@@ -266,8 +299,8 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
     // 候选 cell 24pt：工具栏 40pt − 拼音行 15pt − 上留白 1pt；18pt 候选字行高约 21.6pt，上下各留约 1.2pt
     let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 
-    guard indexPath.item < rimeContext.suggestions.count else { return .zero }
-    let candidate = rimeContext.suggestions[indexPath.item]
+    guard indexPath.item < displayedSuggestions.count else { return .zero }
+    let candidate = displayedSuggestions[indexPath.item]
     let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
     let showComment = toolbarConfig?.displayCommentOfCandidateWord ?? false
     let showIndex = toolbarConfig?.displayIndexOfCandidateWord ?? false

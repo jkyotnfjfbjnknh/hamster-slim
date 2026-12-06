@@ -164,12 +164,13 @@ final class PrebuiltDeploySmokeTest: XCTestCase {
     Rime.shared.shutdown()
   }
 
-  /// CI 诊断/回归：英文联想（melt_eng）在两个方案下的真实候选。
-  /// rime_ice（26 键）喂字母 the/hello/word，t9（九键）喂数字 843，
-  /// 全量候选（前 200 个）经 NSLog 打进 CI 日志留证，并断言英文原词在列。
-  /// 背景：真机上九键有英文联想、26 键没有。怀疑 melt_eng.custom.yaml 的
-  /// xlit 字母->数字补丁在编译期把 melt_eng 棱镜的拼写整体转写成数字串，
-  /// 字母输入再也命中不了。本测试用与出货包同源的 CI 预编译数据复现/验收。
+  /// CI 诊断/回归：英文联想（melt_eng）的布局分工（3.2.18 起）。
+  /// rime_ice（26 键）喂字母 the/hello/word，断言英文原词仍在列；
+  /// t9（九键）按皇上定调摘掉英文联想：喂 843 断言英文 'the' 不出、
+  /// 喂 64426 断言首位仍是「你好」（中文候选与排序不受影响）。
+  /// 全量候选（前 200 个）经 NSLog 打进 CI 日志留证。
+  /// 历史背景见 v4/v5：双棱镜曾让九键与 26 键同时有英文联想，
+  /// 3.2.18 起九键只留中文，英文联想归 26 键中文与英文布局（前端）。
   func testCIBuiltEnglishAssociation() throws {
     let env = ProcessInfo.processInfo.environment["HAMSTER_PREBUILT_SHARED_DIR"]
     try XCTSkipUnless(env != nil && !(env!.isEmpty),
@@ -204,8 +205,13 @@ final class PrebuiltDeploySmokeTest: XCTestCase {
     XCTAssertTrue(helloIce.contains("hello"), "rime_ice: expected English candidate 'hello', got \(helloIce)")
     let wordIce = candidates("rime_ice", "word")
     XCTAssertTrue(wordIce.contains("word"), "rime_ice: expected English candidate 'word', got \(wordIce)")
+    // 3.2.18: 九键摘掉英文联想——843 不再出英文 'the'。
     let t9 = candidates("t9", "843")
-    XCTAssertTrue(t9.contains("the"), "t9: expected English candidate 'the' for 843, got \(t9)")
+    XCTAssertFalse(t9.contains("the"), "t9: English candidate 'the' must NOT appear for 843 since 3.2.18, got \(t9)")
+    XCTAssertFalse(t9.isEmpty, "t9: expected Chinese candidates for 843, got none")
+    // 九键中文不受影响：64426 首位仍是「你好」。
+    let t9Chinese = candidates("t9", "64426")
+    XCTAssertEqual(t9Chinese.first, "你好", "t9: expected 你好 first for 64426, got \(t9Chinese)")
     Rime.shared.shutdown()
   }
 }

@@ -92,70 +92,27 @@ download() {
 download ice "$ICE_REPO" "$ICE_REF" "$ICE_SHA256"
 download prelude "$PRELUDE_REPO" "$PRELUDE_REF" "$PRELUDE_SHA256"
 
-# HamsterSlim: enable English word suggestions on the 9-key (t9) schema,
-# WITHOUT breaking English on the 26-key (rime_ice) schema.
-# rime-ice's t9.schema.yaml ships the melt_eng translator commented out; its
-# header documents the Hamster recipe: uncomment the translator and drop
-# others/Hamster/melt_eng.custom.yaml (xlit letters -> digits algebra patch)
-# into the config root. v3.2.7-v3.2.9 did exactly that -- and it broke
-# 26-key English: the xlit rule is a *replacing* projection, so the shared
-# melt_eng prism was compiled with digit-only spellings ("the" -> "843"),
-# and letter input could never match it again (engine-verified in CI:
-# rime_ice "the" produced 200 Chinese candidates and no "the", while t9
-# "843" produced "the" and a full English list).
-# v3.2.10 therefore splits the prisms:
-# - melt_eng stays letter-based (no custom patch) and serves rime_ice;
-# - a new dictionary melt_eng_t9 imports the same en tables, gets its own
-#   schema (copy of melt_eng.schema.yaml with ids renamed) plus the xlit
-#   patch as melt_eng_t9.custom.yaml, so its prism is digit-based;
-# - t9 keeps the melt_eng translator but overrides its dictionary to
-#   melt_eng_t9, and lists melt_eng_t9 in schema dependencies so the
-#   deployer builds the extra prism.
-# All of this happens before the tree is copied to shared/, so
-# SharedSupport.zip and rime-ice.zip stay consistent.
-[ -f "$WORK/src/ice/others/Hamster/melt_eng.custom.yaml" ] \
-  || die "rime-ice others/Hamster/melt_eng.custom.yaml missing; cannot build melt_eng_t9 patch"
-sed -i.bak 's|^    # - table_translator@melt_eng|    - table_translator@melt_eng|' "$WORK/src/ice/t9.schema.yaml"
-rm -f "$WORK/src/ice/t9.schema.yaml.bak"
-grep -Fq '    - table_translator@melt_eng' "$WORK/src/ice/t9.schema.yaml" \
-  || die "t9 melt_eng translator was not enabled"
-python3 - "$WORK/src/ice" <<'PY'
-import pathlib, re, sys
-ice = pathlib.Path(sys.argv[1])
-
-schema = (ice / "melt_eng.schema.yaml").read_text(encoding="utf-8-sig")
-assert re.search(r"^  schema_id: melt_eng$", schema, re.M), "melt_eng schema_id anchor missing"
-schema = schema.replace("  schema_id: melt_eng\n", "  schema_id: melt_eng_t9\n", 1)
-assert "\n  dictionary: melt_eng\n" in schema, "melt_eng translator dictionary anchor missing"
-schema = schema.replace("\n  dictionary: melt_eng\n", "\n  dictionary: melt_eng_t9\n", 1)
-assert "schema_id: melt_eng_t9" in schema and "dictionary: melt_eng_t9" in schema
-assert not re.search(r"schema_id: melt_eng$", schema, re.M), "schema_id rename leaked"
-(ice / "melt_eng_t9.schema.yaml").write_text(schema, encoding="utf-8")
-
-d = (ice / "melt_eng.dict.yaml").read_text(encoding="utf-8-sig")
-assert re.search(r"^name: melt_eng$", d, re.M), "melt_eng dict name anchor missing"
-d = d.replace("name: melt_eng\n", "name: melt_eng_t9\n", 1)
-(ice / "melt_eng_t9.dict.yaml").write_text(d, encoding="utf-8")
-
-t9 = (ice / "t9.schema.yaml").read_text(encoding="utf-8-sig")
-dep_anchor = "    - melt_eng # 英文输入，作为次翻译器挂载到拼音方案"
-assert dep_anchor in t9, "t9 dependencies anchor missing"
-t9 = t9.replace(dep_anchor,
-                dep_anchor + "\n    - melt_eng_t9 # 英文输入（九宫格数字棱镜 melt_eng_t9）",
-                1)
-t9 += """
-# HamsterSlim: t9 的英文次翻译器改挂九宫格专用词库 melt_eng_t9（数字棱镜）。
-# 从 rime_ice 继承的 melt_eng 是字母棱镜，数字输入命中不了；26 键那边
-# 继续用字母棱镜 melt_eng，两边互不干扰（__include 为叶子级合并，
-# 这里只覆盖 dictionary 一项，其余配置仍继承 rime_ice）。
-melt_eng:
-  dictionary: melt_eng_t9
-"""
-(ice / "t9.schema.yaml").write_text(t9, encoding="utf-8")
-print("melt_eng_t9 schema/dict generated; t9 rebound to melt_eng_t9")
-PY
-cp -a "$WORK/src/ice/others/Hamster/melt_eng.custom.yaml" "$WORK/src/ice/melt_eng_t9.custom.yaml"
-[ -f "$WORK/src/ice/melt_eng_t9.custom.yaml" ] || die "melt_eng_t9.custom.yaml missing after copy"
+# HamsterSlim English layout policy (3.2.18): suggestions are split by
+# layout -- the 9-key (t9) schema is Chinese-only, the 26-key (rime_ice)
+# schema keeps its English association, and the alphabetic layout has its
+# own frontend completion (not Rime-based).
+# History: v3.2.7-v3.2.9 enabled English on t9 via the Hamster recipe
+# (uncomment the melt_eng translator in t9.schema.yaml + install
+# others/Hamster/melt_eng.custom.yaml, whose xlit rule is a *replacing*
+# letters->digits projection) and broke 26-key English, because the
+# shared melt_eng prism was compiled with digit-only spellings ("the"
+# -> "843") and letter input could never match it again. v3.2.10 split
+# the prisms (letter melt_eng for rime_ice + digit melt_eng_t9 for t9).
+# 3.2.18 removes t9 English entirely by the user's decision: t9 keeps
+# the upstream commented-out translator, the melt_eng_t9 derivation is
+# gone, and melt_eng stays letter-based serving rime_ice only.
+# The melt_eng.custom.yaml guard stays: installing that patch would
+# digit-project the shared letter prism and break 26-key English.
+grep -Fq '    # - table_translator@melt_eng' "$WORK/src/ice/t9.schema.yaml" \
+  || die "t9 melt_eng translator is not in its upstream commented-out state"
+if grep -Eq '^    - table_translator@melt_eng' "$WORK/src/ice/t9.schema.yaml"; then
+  die "t9 melt_eng translator must stay commented out (3.2.18: 9-key is Chinese-only)"
+fi
 [ ! -f "$WORK/src/ice/melt_eng.custom.yaml" ] || die "melt_eng.custom.yaml must not be installed (it digit-projects the shared letter prism)"
 
 # The application expects a flat Rime shared-data directory. Copy the actual
@@ -265,36 +222,22 @@ if [ -n "$DEPLOYER" ]; then
            rime_ice.table.bin rime_ice.prism.bin; do
     [ -s "$WORK/shared/build/$f" ] || die "deployer did not produce build/$f"
   done
-  # Dual-prism English (v3.2.10): both melt_eng prisms must be built, the
-  # letter prism must NOT carry the nine-grid digit transliteration, the
-  # t9 prism's compiled schema MUST, and t9's compiled melt_eng section
-  # must point at melt_eng_t9 while keeping the keys inherited from
-  # rime_ice (the __include merge is leaf-level; assert it stayed so).
-  for f in melt_eng.prism.bin melt_eng_t9.prism.bin; do
-    [ -s "$WORK/shared/build/$f" ] || die "deployer did not produce build/$f"
-  done
+  # English layout policy (3.2.18): the letter prism melt_eng must be
+  # built for rime_ice and must NOT carry the nine-grid digit
+  # transliteration; the digit prism melt_eng_t9 must NOT be built at
+  # all, and the compiled t9 schema must NOT activate the melt_eng
+  # translator (9-key is Chinese-only now).
+  [ -s "$WORK/shared/build/melt_eng.prism.bin" ] || die "deployer did not produce build/melt_eng.prism.bin"
   if grep -Fq 'xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/' "$WORK/shared/build/melt_eng.schema.yaml"; then
     die "build/melt_eng.schema.yaml unexpectedly contains the nine-grid xlit rule (letter prism polluted)"
   fi
-  grep -Fq 'xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/' "$WORK/shared/build/melt_eng_t9.schema.yaml" \
-    || die "build/melt_eng_t9.schema.yaml lacks the nine-grid xlit rule"
-  python3 - "$WORK/shared/build/t9.schema.yaml" <<'PY'
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-section, in_section = [], False
-for line in lines:
-    if line.startswith("melt_eng:"):
-        in_section = True
-        continue
-    if in_section:
-        if line and not line.startswith((" ", "\t")):
-            break
-        section.append(line)
-body = "\n".join(section)
-assert "dictionary: melt_eng_t9" in body, "compiled t9 melt_eng section does not point at melt_eng_t9"
-assert "initial_quality: 1.1" in body, "compiled t9 melt_eng section lost inherited keys (merge not leaf-level?)"
-print("compiled t9 melt_eng override verified")
-PY
+  for f in melt_eng_t9.prism.bin melt_eng_t9.table.bin melt_eng_t9.schema.yaml; do
+    [ ! -e "$WORK/shared/build/$f" ] || die "build/$f unexpectedly exists (3.2.18 removed melt_eng_t9)"
+  done
+  if grep -Eq '^[[:space:]]*- table_translator@melt_eng' "$WORK/shared/build/t9.schema.yaml"; then
+    die "compiled t9.schema.yaml activates the melt_eng translator (3.2.18: 9-key is Chinese-only)"
+  fi
+  echo "verified: melt_eng letter prism built clean; no melt_eng_t9; t9 has no English translator"
 fi
 # Core profile, part 2 (after deployment): the compiled core table is
 # already in shared/build, so the base dictionary SOURCE (16.6 MB of
@@ -349,11 +292,13 @@ for path in (shared, ice):
         if bad: raise SystemExit(f'corrupt ZIP member: {bad}')
 with zipfile.ZipFile(shared) as z:
     names = set(z.namelist())
-    required = {'default.yaml', 'hamster.yaml', 'rime_ice.schema.yaml', 'rime_ice.dict.yaml', 't9.schema.yaml',
-                'melt_eng_t9.schema.yaml', 'melt_eng_t9.dict.yaml', 'melt_eng_t9.custom.yaml'}
+    required = {'default.yaml', 'hamster.yaml', 'rime_ice.schema.yaml', 'rime_ice.dict.yaml', 't9.schema.yaml'}
     missing = sorted(required - names)
     if missing: raise SystemExit('SharedSupport missing: ' + ', '.join(missing))
     if 'melt_eng.custom.yaml' in names: raise SystemExit('SharedSupport must not contain melt_eng.custom.yaml (digit-projects the shared letter prism)')
+    # 3.2.18: the melt_eng_t9 derivation is gone with t9 English.
+    for gone in ('melt_eng_t9.schema.yaml', 'melt_eng_t9.dict.yaml', 'melt_eng_t9.custom.yaml'):
+        if gone in names: raise SystemExit(f'SharedSupport must not contain {gone} (3.2.18: 9-key is Chinese-only)')
     if not any(n.startswith('Licenses/') for n in names): raise SystemExit('license payload missing')
     has_bin = any(n.endswith(('.bin', '.prism.bin', '.table.bin')) for n in names)
     if mode == 'source-only' and has_bin: raise SystemExit('source-only archive unexpectedly contains generated binaries')

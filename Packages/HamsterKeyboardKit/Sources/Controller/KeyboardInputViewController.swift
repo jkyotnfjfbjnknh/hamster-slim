@@ -629,6 +629,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   override open func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
     resetAutocomplete()
+    // 3.2.18: 光标移动后英文联想清空（下一次文本变化时按新位置重算）。
+    keyboardContext.englishSuggestionStore.clear()
     refreshDoubaoReturnKeySoon()
   }
 
@@ -664,6 +666,21 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 换了输入框（returnKeyType 变了）时刷新回车键
     rebuildKeyboardIfReturnKeyTypeChanged()
     refreshDoubaoReturnKeySoon()
+
+    // 3.2.18: 英文联想按最新文本重算
+    refreshEnglishSuggestions()
+  }
+
+  /// 3.2.18: 英文（字母）布局的前端联想：文本变化后按光标前文重算；
+  /// 非字母布局下保持清空（该组件只在字母布局活动，中文候选流不受影响）。
+  func refreshEnglishSuggestions() {
+    if keyboardContext.keyboardType.isAlphabetic {
+      keyboardContext.englishSuggestionStore.update(
+        contextBeforeInput: textDocumentProxy.documentContextBeforeInput,
+        contextAfterInput: textDocumentProxy.documentContextAfterInput)
+    } else {
+      keyboardContext.englishSuggestionStore.clear()
+    }
   }
 
   /// 豆包风格：输入框有无文字决定发送/搜索等蓝色回车键是否显示为灰色（App Store as3）。
@@ -1286,6 +1303,13 @@ private extension KeyboardInputViewController {
     // 换方案后 RIME 运行时开关按新方案默认值重置：重新应用 emoji 候选开关。
     if changed {
       rimeContext.setEmojiCandidateEnabled(keyboardContext.hamsterConfiguration?.rime?.emojiCandidateEnabled ?? true)
+    }
+    // 3.2.18: 英文联想只在字母布局活动：切入时预热词索引（懒加载，
+    // 扩展启动不预载），切走时清空、完全让位给中文候选流。
+    if type.isAlphabetic {
+      keyboardContext.englishSuggestionStore.warmUp()
+    } else {
+      keyboardContext.englishSuggestionStore.clear()
     }
   }
 

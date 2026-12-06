@@ -108,11 +108,21 @@ class CandidatesPagingCollectionView: UICollectionView {
     return dataSource
   }
 
+  /// 3.2.18: 把英文联想 store 的候选刷进 diffable 数据源（字母布局专用）。
+  func applyEnglishSnapshot() {
+    var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
+    snapshot.appendSections([0])
+    snapshot.appendItems(keyboardContext.englishSuggestionStore.candidates, toSection: 0)
+    diffableDataSource.applySnapshotUsingReloadData(snapshot)
+  }
+
   func combine() {
     rimeContext.$rimeContext
       .receive(on: DispatchQueue.main)
       .sink { [weak self] context in
         guard let self = self else { return }
+        // 3.2.18: 字母布局下候选栏归英文联想 store，Rime 候选不刷进来。
+        guard !keyboardContext.keyboardType.isAlphabetic else { return }
         guard let context = context else { return }
         guard let highlightedIndex = context.menu?.highlightedCandidateIndex else { return }
         guard let pageCandidates = context.menu?.candidates else { return }
@@ -135,6 +145,32 @@ class CandidatesPagingCollectionView: UICollectionView {
         snapshot.appendSections([0])
         snapshot.appendItems(candidates, toSection: 0)
         diffableDataSource.applySnapshotUsingReloadData(snapshot)
+      }
+      .store(in: &subscriptions)
+
+    // 3.2.18: 英文联想候选变化时刷新（仅字母布局下生效）。
+    keyboardContext.englishSuggestionStore.$candidates
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self, keyboardContext.keyboardType.isAlphabetic else { return }
+        self.applyEnglishSnapshot()
+      }
+      .store(in: &subscriptions)
+
+    // 3.2.18: 布局切换时换源：切到字母布局刷英文联想（多为空），
+    // 切回中文布局先清空残留英文候选，Rime 候选随下一次输入由上面的订阅刷回。
+    keyboardContext.keyboardTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] type in
+        guard let self = self else { return }
+        if type.isAlphabetic {
+          self.applyEnglishSnapshot()
+        } else {
+          var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
+          snapshot.appendSections([0])
+          snapshot.appendItems([], toSection: 0)
+          diffableDataSource.applySnapshotUsingReloadData(snapshot)
+        }
       }
       .store(in: &subscriptions)
   }
@@ -162,6 +198,7 @@ class CandidatesPagingCollectionView: UICollectionView {
 
 extension CandidatesPagingCollectionView: UICollectionViewDelegate {
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    if keyboardContext.keyboardType.isAlphabetic { return }
     let count = diffableDataSource.snapshot(for: indexPath.section).items.count
     if indexPath.item + 1 == count {
       rimeContext.nextPage()
@@ -172,6 +209,12 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegate {
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
+    if keyboardContext.keyboardType.isAlphabetic {
+      // 3.2.18: 英文联想点选 = 删掉已打的部分词、换成所选词（不加空格）。
+      guard let item = diffableDataSource.itemIdentifier(for: indexPath) else { return }
+      keyboardContext.englishSuggestionStore.apply(item, to: keyboardContext.textDocumentProxy)
+      return
+    }
     self.rimeContext.selectCandidate(index: indexPath.item)
   }
 

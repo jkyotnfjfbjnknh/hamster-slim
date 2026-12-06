@@ -324,6 +324,11 @@ jobs:
       # into the sandbox, start(hasFullAccess: false), config reload,
       # syncT9Schema switching) and asserts hello/the on rime_ice plus
       # the t9 control case, one layer above the engine.
+      # 3.2.18: the t9 control case flipped with the layout split -- 843
+      # must NOT produce 'the' anymore and 64426 must stay 你好-first,
+      # while rime_ice English is asserted unchanged (no collateral
+      # damage). EnglishSuggestionTest covers the new alphabetic-layout
+      # frontend completion (index, store, apply-replacement).
       - name: Run HamsterKeyboardKit keyboard-path English test on iOS simulator
         env:
           TEST_RUNNER_HAMSTER_KEYBOARD_RESOURCES_DIR: ${{ github.workspace }}/Resources/SharedSupport
@@ -355,6 +360,7 @@ jobs:
             -parallel-testing-enabled NO \
             '-only-testing:HamsterKeyboardKitTests/KeyboardPathEnglishTest/testKeyboardPathEnglishAssociation' \
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testNineGridHasNoSwipeUpActions' \
+            '-only-testing:HamsterKeyboardKitTests/EnglishSuggestionTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify keyboard-path test actually ran and passed
@@ -368,7 +374,9 @@ jobs:
               summary = json.load(f)
           # The keyboard-path test must have run and passed; a skipped run
           # (env var lost) must fail the build, not pass silently.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 1:
+          # 1 keyboard-path + 1 nine-grid swipe + 14 English-suggestion
+          # unit tests (3.2.18) = 16 cases.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 16:
               sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
           print('Verified keyboard-path English test passed')
           PY
@@ -623,10 +631,15 @@ jobs:
                   snames = set(sz.namelist())
                   for required_bin in ('build/default.yaml', 'build/rime_ice.schema.yaml',
                                        'build/t9.schema.yaml', 'build/rime_ice.table.bin',
-                                       'build/rime_ice.prism.bin', 'build/melt_eng.prism.bin',
-                                       'build/melt_eng_t9.prism.bin'):
+                                       'build/rime_ice.prism.bin', 'build/melt_eng.prism.bin'):
                       if required_bin not in snames:
                           sys.exit(f'IPA SharedSupport.zip is missing prebuilt artifact {required_bin}')
+                  # 3.2.18: melt_eng_t9 was removed with 9-key English.
+                  for gone_bin in ('build/melt_eng_t9.prism.bin', 'build/melt_eng_t9.table.bin',
+                                   'melt_eng_t9.schema.yaml', 'melt_eng_t9.dict.yaml',
+                                   'melt_eng_t9.custom.yaml'):
+                      if gone_bin in snames:
+                          sys.exit(f'IPA SharedSupport.zip unexpectedly contains {gone_bin} (3.2.18: 9-key is Chinese-only)')
                   metadata = sz.read('Licenses/BUILD-METADATA.txt').decode() if 'Licenses/BUILD-METADATA.txt' in snames else ''
                   if 'schema-source-mode=deployed' not in metadata:
                       sys.exit('IPA SharedSupport.zip was not built in deployed mode')

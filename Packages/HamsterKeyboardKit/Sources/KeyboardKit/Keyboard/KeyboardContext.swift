@@ -255,6 +255,10 @@ public class KeyboardContext: ObservableObject {
   @Published
   public var candidatesViewState: CandidateBarView.State = .collapse
 
+  /// 3.2.18: 英文（字母）布局的前端联想状态。仅字母布局使用；
+  /// 中文布局下候选栏只读 rimeContext，本 store 恒为空、完全让位。
+  public let englishSuggestionStore = EnglishSuggestionStore()
+
   /**
    Hamster 应用配置
    */

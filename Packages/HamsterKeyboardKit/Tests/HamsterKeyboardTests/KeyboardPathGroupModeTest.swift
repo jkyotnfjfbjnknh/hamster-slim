@@ -95,8 +95,7 @@ final class KeyboardPathGroupModeTest: XCTestCase {
     var names = ["default.yaml", "rime_ice.schema.yaml", "t9.schema.yaml",
                  "rime_ice.table.bin", "rime_ice.prism.bin", "rime_ice.reverse.bin",
                  "t9.prism.bin", "melt_eng.prism.bin", "melt_eng.table.bin",
-                 "melt_eng_t9.prism.bin", "melt_eng_t9.table.bin",
-                 "melt_eng.schema.yaml", "melt_eng_t9.schema.yaml"]
+                 "melt_eng.schema.yaml"]
     if includePlist { names.append("hamster.plist") }
     for name in names {
       let url = buildDir.appendingPathComponent(name)

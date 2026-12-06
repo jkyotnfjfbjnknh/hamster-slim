@@ -10,7 +10,9 @@
 //  两个方案 zip 放进「宿主 .app 包」的 SharedSupport 目录让
 //  prepareKeyboardLocalRimeData 走真路备进键盘沙盒、
 //  start(hasFullAccess: false)、重读配置、syncT9Schema(false) 落到
-//  26 键后喂 hello/the 查候选，再 syncT9Schema(true) 喂 843 对照九键。
+//  26 键后喂 hello/the 查候选，再 syncT9Schema(true) 喂九键对照。
+//  3.2.18 起九键摘掉英文联想：843 不出 'the'、64426 首位仍是「你好」；
+//  26 键中文的英文联想（melt_eng 字母棱镜）原样保留，本测试防误伤。
 //  数据经 HAMSTER_KEYBOARD_RESOURCES_DIR 指向 Resources/SharedSupport
 //  （与出货 IPA 同源）；本地未设置时跳过，CI 里跳过视为失败（见校验步）。
 //
@@ -127,10 +129,15 @@ final class KeyboardPathEnglishTest: XCTestCase {
     XCTAssertTrue(the.contains("the"), "keyboard path rime_ice: expected English candidate 'the', got \(the)")
     rimeContext.reset()
 
-    // 九键对照：syncT9Schema(true) 后喂数字，英文不应回归。
+    // 九键对照（3.2.18）：syncT9Schema(true) 后九键只有中文联想——
+    // 64426 首位仍是「你好」，843 不再出英文 'the'。
     _ = rimeContext.syncT9Schema(nineGrid: true)
+    let t9Chinese = typeAndCollect("64426")
+    XCTAssertEqual(t9Chinese.first, "你好", "keyboard path t9: expected 你好 first for 64426, got \(t9Chinese)")
+    rimeContext.reset()
     let t9 = typeAndCollect("843")
-    XCTAssertTrue(t9.contains("the"), "keyboard path t9: expected English candidate 'the' for 843, got \(t9)")
+    XCTAssertFalse(t9.contains("the"), "keyboard path t9: English candidate 'the' must NOT appear for 843 since 3.2.18, got \(t9)")
+    XCTAssertFalse(t9.isEmpty, "keyboard path t9: expected Chinese candidates for 843, got none")
     rimeContext.reset()
     rimeContext.shutdown()
   }
