@@ -73,7 +73,10 @@ jobs:
       - name: Build fixed offline schema resources
         run: |
           set -euo pipefail
-          bash ci_scripts/build-schema-fixed.sh --deployer "$RIME_DEPLOYER" --third-party-notices Frameworks/CI-licenses/librime-xcframework/third-party-notices.zip
+          # 3.2.17: the shipping build uses the core dictionary profile
+          # (8105 + base + others only); the full dictionary ships as a
+          # downloadable dict pack instead (see the full-data step below).
+          bash ci_scripts/build-schema-fixed.sh --deployer "$RIME_DEPLOYER" --dict-profile core --third-party-notices Frameworks/CI-licenses/librime-xcframework/third-party-notices.zip
           bash ci_scripts/schema-self-test.sh
 
       - name: Determine build identity
@@ -149,6 +152,22 @@ jobs:
           bash ci_scripts/build-dict-update-fixture.sh "$GITHUB_WORKSPACE/Resources/SharedSupport" "$RIME_DEPLOYER" "$GITHUB_WORKSPACE/dict-fixture"
           ls -la "$GITHUB_WORKSPACE/dict-fixture"
 
+      # 3.2.17: full-dictionary data set (all dictionaries, same pinned
+      # sources) for the core/full boundary checks, plus a full dict
+      # pack built from it for the slim->full chain test. The shipping
+      # build above stays on the core profile; this step's output only
+      # feeds tests and is never packaged into the IPA.
+      - name: Build full-dictionary data and pack (boundary tests)
+        run: |
+          set -euo pipefail
+          bash ci_scripts/build-schema-fixed.sh --deployer "$RIME_DEPLOYER" --dict-profile full --out "$RUNNER_TEMP/full-resources"
+          rm -rf "$RUNNER_TEMP/full-shared" && mkdir -p "$RUNNER_TEMP/full-shared"
+          unzip -q "$RUNNER_TEMP/full-resources/SharedSupport.zip" -d "$RUNNER_TEMP/full-shared"
+          test -f "$RUNNER_TEMP/full-shared/build/rime_ice.table.bin"
+          bash ci_scripts/build-dict-pack.sh "$RUNNER_TEMP/full-shared" 20261207.901 "$GITHUB_WORKSPACE/dict-fixture-full" dict-pack.zip
+          ls -la "$GITHUB_WORKSPACE/dict-fixture-full"
+          du -sh "$RUNNER_TEMP/full-shared/build/rime_ice.table.bin" Resources/SharedSupport/SharedSupport.zip
+
       # The main scheme references a deleted HamsterTests target. Run real,
       # assertion-bearing tests from the existing HamsterKit Swift package instead.
       - name: Run HamsterKit unit tests on iOS simulator
@@ -212,6 +231,7 @@ jobs:
                       'AppInfoTest/testVersionBuildAndCommitAreDisplayed',
                       'AppInfoTest/testMissingOrUnexpandedBuildMetadataIsNotReportedAsActual',
                       'DictUpdateTest/testDormantWithoutAddress', 'DictUpdateTest/testUpToDateSkipsDownload',
+                      'DictUpdateTest/testBundledBaselineVersion',
                       'DictUpdateTest/testSuccessfulStage', 'DictUpdateTest/testHashMismatchRejected',
                       'DictUpdateTest/testInstallOverlayAndRollback',
                       'KeyboardEnabledCheckTest/testIsEnabledTeamSuffixedModeID',
@@ -241,6 +261,7 @@ jobs:
       - name: Run RimeKit prebuilt-deploy smoke tests on iOS simulator
         env:
           TEST_RUNNER_HAMSTER_PREBUILT_SHARED_DIR: ${{ runner.temp }}/prebuilt-shared
+          TEST_RUNNER_HAMSTER_FULL_SHARED_DIR: ${{ runner.temp }}/full-shared
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/prebuilt-shared" "$RUNNER_TEMP/RimeKitTests.xcresult"
@@ -273,6 +294,9 @@ jobs:
             '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testPrebuiltBinsLoadWithoutMaintenance' \
             '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testCIBuiltPrebuiltDataLoadsWithoutMaintenance' \
             '-only-testing:RimeKitTests/PrebuiltDeploySmokeTest/testCIBuiltEnglishAssociation' \
+            '-only-testing:RimeKitTests/CoreDictBoundaryTest/testCoreDictDailySentences' \
+            '-only-testing:RimeKitTests/CoreDictBoundaryTest/testCoreDictLowFrequencyAbsent' \
+            '-only-testing:RimeKitTests/CoreDictBoundaryTest/testFullDictCoverage' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify RimeKit smoke tests actually ran and passed
@@ -286,7 +310,8 @@ jobs:
               summary = json.load(f)
           # All smoke tests must have run and passed; a skipped CI
           # cross-check (env var lost) must fail the build, not pass silently.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 3:
+          # 3 smoke + 3 core/full boundary tests (3.2.17).
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 6:
               sys.exit('RimeKit smoke test summary is not a complete passing run; release blocked')
           print('Verified RimeKit prebuilt-deploy smoke tests passed')
           PY
@@ -416,6 +441,7 @@ jobs:
         env:
           TEST_RUNNER_HAMSTER_KEYBOARD_RESOURCES_DIR: ${{ github.workspace }}/Resources/SharedSupport
           TEST_RUNNER_HAMSTER_DICT_FIXTURE_DIR: ${{ github.workspace }}/dict-fixture
+          TEST_RUNNER_HAMSTER_DICT_FULL_FIXTURE_DIR: ${{ github.workspace }}/dict-fixture-full
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/HamsterKeyboardKitDictTests.xcresult"
@@ -442,6 +468,7 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/HamsterKeyboardKitDictTests.xcresult" \
             -parallel-testing-enabled NO \
             '-only-testing:HamsterKeyboardKitTests/DictUpdateGroupModeTest/testDictUpdateGroupModeChain' \
+            '-only-testing:HamsterKeyboardKitTests/DictUpdateFullPackGroupModeTest/testSlimInstallThenFullPackRestoresCoverage' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify dict-update chain test actually ran and passed
@@ -453,7 +480,7 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               summary = json.load(f)
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 1:
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 2:
               sys.exit('Dict-update chain test summary is not a complete passing run; release blocked')
           print('Verified dict-update chain test passed')
           PY

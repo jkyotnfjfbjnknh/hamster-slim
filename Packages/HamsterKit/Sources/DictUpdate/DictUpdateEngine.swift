@@ -67,7 +67,9 @@ public final class DictUpdateEngine {
     }
     let manifest = try DictManifestValidation.decodeAndValidate(data)
     let packURL = try DictManifestValidation.resolvePackURL(manifest.pack.url, relativeTo: manifestURL)
-    let current = DictUpdateStore.installedVersion
+    // 与「当前生效版本」比：没装过下载词库时是内置基线（20261207.0），
+    // 正式包（20261207.1 起）必然更新更高，不会被误判已是最新。
+    let current = DictUpdateStore.currentDictVersion
     guard DictManifestValidation.isNewer(manifest.version, than: current) else {
       return .upToDate(currentVersion: current)
     }

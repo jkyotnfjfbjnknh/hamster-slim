@@ -42,6 +42,16 @@ for raw in sys.argv[1:]:
                                      "build/rime_ice.prism.bin", "build/melt_eng.prism.bin",
                                      "build/melt_eng_t9.prism.bin"):
                     assert required_bin in names, (p, required_bin)
+                # Dictionary profile (3.2.17): a deployed core archive
+                # must not carry the big dictionary sources — the table
+                # comes from build/ alone.
+                profile = next((line.split("=", 1)[1] for line in metadata.splitlines()
+                                if line.startswith("dict-profile=")), "full")
+                if profile == "core":
+                    for gone in ("cn_dicts/base.dict.yaml", "cn_dicts/ext.dict.yaml",
+                                 "cn_dicts/tencent.dict.yaml"):
+                        assert gone not in names, (p, gone)
+                    assert "dict-builtin-version=" in metadata, p
             else:
                 assert not any(n.endswith((".bin", ".prism.bin", ".table.bin")) for n in names), p
 print("schema-self-test: PASS")

@@ -7,11 +7,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-OUT="${ROOT}/Resources/SharedSupport"
+OUT=""
 WORK=""
 KEEP_WORK=0
 DEPLOYER=""
 THIRD_PARTY_NOTICES=""
+# Dictionary profile (3.2.17): "core" ships the slim build — rime_ice
+# compiles only the core subset (8105 + base + others) and the big dict
+# sources stay out of the package; the full dictionary is delivered by
+# the dict-update channel instead. "full" keeps every dictionary (used
+# by CI to build the full-dictionary test data / packs). Default is
+# "full" so direct invocations keep the historical behaviour; the CI
+# shipping step passes --dict-profile core explicitly.
+DICT_PROFILE="full"
 
 ICE_REPO="iDvel/rime-ice"
 ICE_REF="927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6"
@@ -31,6 +39,8 @@ first app launch and no .bin file is claimed to be precompiled.
 Options:
   --deployer FILE              macOS rime_deployer compatible with librime 1.17
   --third-party-notices FILE   copy release third-party-notices.zip into archive
+  --dict-profile core|full     dictionary subset to compile/ship (default full)
+  --out DIR                    output directory (default Resources/SharedSupport)
   --keep-work                  retain the temporary source/deploy tree
   -h, --help                   show this help
 
@@ -47,11 +57,18 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --deployer) [ "$#" -ge 2 ] || die "--deployer needs a path"; DEPLOYER=$2; shift 2 ;;
     --third-party-notices) [ "$#" -ge 2 ] || die "--third-party-notices needs a path"; THIRD_PARTY_NOTICES=$2; shift 2 ;;
+    --dict-profile) [ "$#" -ge 2 ] || die "--dict-profile needs a value"; DICT_PROFILE=$2; shift 2 ;;
+    --out) [ "$#" -ge 2 ] || die "--out needs a path"; OUT=$2; shift 2 ;;
     --keep-work) KEEP_WORK=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
+case "$DICT_PROFILE" in
+  core|full) ;;
+  *) die "unknown --dict-profile: $DICT_PROFILE (expected core or full)" ;;
+esac
+[ -n "$OUT" ] || OUT="${ROOT}/Resources/SharedSupport"
 
 for c in curl tar unzip zip python3; do need_cmd "$c"; done
 [ -z "$DEPLOYER" ] || { [ -x "$DEPLOYER" ] || die "deployer is not executable: $DEPLOYER"; [ "$(uname -s)" = Darwin ] || die "rime_deployer execution requires macOS"; }
@@ -204,6 +221,33 @@ rm -f "$WORK/src/ice"/cn_dicts/base.dict.yaml \
   "$WORK/src/ice"/cn_dicts/tencent.dict.yaml
 rm -rf "$WORK/src/ice"/.github
 
+# Core-dictionary cut (3.2.17, --dict-profile core): rime_ice compiles
+# only the core subset — 8105 (chars) + base (the high-frequency base
+# vocabulary) + others. The tencent word-vector dictionary and the ext
+# dictionary leave import_tables entirely, and their sources leave both
+# trees, so neither the compiled table nor the package carries them;
+# the full dictionary is a downloadable dict pack (3.2.15 channel).
+# This runs BEFORE the deployer: the imports define what gets compiled.
+# base.dict.yaml's source is only removed from the shared tree AFTER
+# deployment (see below) — the deployer still needs it as compile input.
+if [ "$DICT_PROFILE" = "core" ]; then
+  for d in "$WORK/shared" "$WORK/src/ice"; do
+    python3 - "$d/rime_ice.dict.yaml" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8-sig").read()
+lines = text.splitlines(keepends=True)
+kept = [ln for ln in lines
+        if not re.match(r"\s*-\s*cn_dicts/(ext|tencent)\b", ln)]
+removed = len(lines) - len(kept)
+assert removed == 2, f"{path}: expected to drop ext+tencent imports, dropped {removed}"
+open(path, "w", encoding="utf-8").write("".join(kept))
+print(f"core profile: dropped ext/tencent imports from {path}")
+PY
+    rm -f "$d/cn_dicts/ext.dict.yaml" "$d/cn_dicts/tencent.dict.yaml"
+  done
+fi
+
 # Optional binary deployment. This is deliberately an explicit input because
 # vtable/module registration and generated table formats must match librime.
 MODE="source-only"
@@ -252,6 +296,20 @@ assert "initial_quality: 1.1" in body, "compiled t9 melt_eng section lost inheri
 print("compiled t9 melt_eng override verified")
 PY
 fi
+# Core profile, part 2 (after deployment): the compiled core table is
+# already in shared/build, so the base dictionary SOURCE (16.6 MB of
+# text) no longer ships in SharedSupport.zip — on device the table is
+# always consumed from prebuilt build/ products (bundled or a downloaded
+# dict pack), never recompiled from sources; the user tree has omitted
+# this source since the v1 slim-down for the same reason. The small
+# 8105/others sources stay. In source-only mode there is no compiled
+# table to fall back to, so the base source must stay — only drop it
+# when a deployer actually produced the table.
+if [ "$DICT_PROFILE" = "core" ] && [ -n "$DEPLOYER" ]; then
+  rm -f "$WORK/shared/cn_dicts/base.dict.yaml"
+  echo "core profile: dropped base.dict.yaml source from shared tree (table already compiled)"
+fi
+
 if [ -n "$THIRD_PARTY_NOTICES" ]; then
   mkdir -p "$WORK/shared/Licenses"
   cp -a "$THIRD_PARTY_NOTICES" "$WORK/shared/Licenses/third-party-notices.zip"
@@ -259,6 +317,7 @@ fi
 
 cat > "$WORK/shared/Licenses/BUILD-METADATA.txt" <<META
 schema-source-mode=${MODE}
+dict-profile=${DICT_PROFILE}
 rime-ice-repository=https://github.com/${ICE_REPO}
 rime-ice-commit=${ICE_REF}
 rime-ice-source-sha256=${ICE_SHA256}
@@ -266,6 +325,13 @@ rime-prelude-repository=https://github.com/${PRELUDE_REPO}
 rime-prelude-commit=${PRELUDE_REF}
 rime-prelude-source-sha256=${PRELUDE_SHA256}
 META
+# The bundled core dictionary's version baseline. Must match
+# DictUpdateStore.bundledDictVersion in HamsterKit and stay below every
+# published dict pack version, or slim installs would never be offered
+# the full dictionary.
+if [ "$DICT_PROFILE" = "core" ]; then
+  echo "dict-builtin-version=20261207.0" >> "$WORK/shared/Licenses/BUILD-METADATA.txt"
+fi
 
 mkdir -p "$OUT"
 rm -f "$OUT/SharedSupport.zip" "$OUT/rime-ice.zip"
@@ -274,9 +340,9 @@ rm -f "$OUT/SharedSupport.zip" "$OUT/rime-ice.zip"
 # Keep the complete fixed rime-ice source/config payload as the user-data zip.
 (cd "$WORK/src/ice" && zip -qr -X "$OUT/rime-ice.zip" .)
 
-python3 - "$OUT/SharedSupport.zip" "$OUT/rime-ice.zip" "$MODE" <<'PY'
-import sys, zipfile
-shared, ice, mode = sys.argv[1:]
+python3 - "$OUT/SharedSupport.zip" "$OUT/rime-ice.zip" "$MODE" "$DICT_PROFILE" <<'PY'
+import re, sys, zipfile
+shared, ice, mode, profile = sys.argv[1:]
 for path in (shared, ice):
     with zipfile.ZipFile(path) as z:
         bad = z.testzip()
@@ -292,7 +358,24 @@ with zipfile.ZipFile(shared) as z:
     has_bin = any(n.endswith(('.bin', '.prism.bin', '.table.bin')) for n in names)
     if mode == 'source-only' and has_bin: raise SystemExit('source-only archive unexpectedly contains generated binaries')
     if mode != 'source-only' and not has_bin: raise SystemExit('deployed archive is missing generated binaries')
-print(f'validated {mode}: {shared} and {ice}')
+    # Dictionary profile invariants (3.2.17): core ships no big dict
+    # sources and its rime_ice.dict.yaml must not import them; full
+    # keeps every dictionary source.
+    dict_yaml = z.read('rime_ice.dict.yaml').decode('utf-8')
+    imports = set(re.findall(r'^\s*-\s*(cn_dicts/\w+)', dict_yaml, re.M))
+    if profile == 'core':
+        for gone in ('cn_dicts/base.dict.yaml', 'cn_dicts/ext.dict.yaml', 'cn_dicts/tencent.dict.yaml'):
+            if mode != 'source-only' and gone in names:
+                raise SystemExit(f'core profile unexpectedly ships dict source {gone}')
+        if imports & {'cn_dicts/ext', 'cn_dicts/tencent'}:
+            raise SystemExit(f'core profile still imports ext/tencent: {sorted(imports)}')
+        if not {'cn_dicts/8105', 'cn_dicts/base', 'cn_dicts/others'} <= imports:
+            raise SystemExit(f'core profile lost core imports: {sorted(imports)}')
+    else:
+        for kept in ('cn_dicts/base.dict.yaml', 'cn_dicts/ext.dict.yaml', 'cn_dicts/tencent.dict.yaml'):
+            if kept not in names:
+                raise SystemExit(f'full profile missing dict source {kept}')
+print(f'validated {mode} (dict profile: {profile}): {shared} and {ice}')
 PY
 printf '%s\n' "Wrote $OUT/SharedSupport.zip" "Wrote $OUT/rime-ice.zip" "Mode: $MODE"
 [ "$KEEP_WORK" -eq 0 ] || printf '%s\n' "Work tree retained at $WORK"

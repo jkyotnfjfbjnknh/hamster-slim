@@ -29,6 +29,28 @@ unzip -qo "$SHARED_DIR/SharedSupport.zip" -d "$WORK/shared"
 [ -f "$WORK/shared/cn_dicts/others.dict.yaml" ] || { echo "error: others.dict.yaml missing in SharedSupport.zip" >&2; exit 1; }
 [ -f "$WORK/shared/build/rime_ice.table.bin" ] || { echo "error: rime_ice.table.bin missing in SharedSupport.zip" >&2; exit 1; }
 
+# 3.2.17 起出货包是核心词库：SharedSupport.zip 不再带 base 等大词库
+# 源文件（表只从 build/ 消费）。本夹具要全量重编 rime_ice 表，必须
+# 先把源词库补回来——从 build-schema-fixed.sh 钉住的同一份 rime-ice
+# 源码包（同 ref、同 SHA-256）取 cn_dicts/*.dict.yaml 覆盖进解开的树。
+# 补源后树的 import_tables 仍是核心集（8105+base+others），与出货包
+# 一致；变化的只有 others 里多出的标记词，正是夹具要验的东西。
+if [ ! -f "$WORK/shared/cn_dicts/base.dict.yaml" ]; then
+  BUILDER="$SCRIPT_DIR/build-schema-fixed.sh"
+  ICE_REF="$(sed -n 's/^ICE_REF="//p' "$BUILDER" | head -1 | tr -d '"')"
+  ICE_SHA256="$(sed -n 's/^ICE_SHA256="//p' "$BUILDER" | head -1 | tr -d '"')"
+  [ -n "$ICE_REF" ] && [ -n "$ICE_SHA256" ] || { echo "error: cannot read rime-ice pin from $BUILDER" >&2; exit 1; }
+  curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 \
+    "https://codeload.github.com/iDvel/rime-ice/tar.gz/${ICE_REF}" -o "$WORK/ice.tar.gz"
+  actual="$(shasum -a 256 "$WORK/ice.tar.gz" 2>/dev/null | awk '{print $1}')"
+  [ -n "$actual" ] || actual="$(sha256sum "$WORK/ice.tar.gz" | awk '{print $1}')"
+  [ "$actual" = "$ICE_SHA256" ] || { echo "error: rime-ice source SHA-256 mismatch: $actual" >&2; exit 1; }
+  mkdir -p "$WORK/ice-src"
+  tar -xzf "$WORK/ice.tar.gz" -C "$WORK/ice-src" --strip-components=1
+  cp -a "$WORK/ice-src"/cn_dicts/*.dict.yaml "$WORK/shared/cn_dicts/"
+  echo "fixture: backfilled dictionary sources from pinned rime-ice $ICE_REF"
+fi
+
 # 追加标记词条（格式与 others.dict.yaml 邻行一致：词条<TAB>空格分隔拼音）
 printf '仓鼠标记词\tcang shu biao ji ci\n' >> "$WORK/shared/cn_dicts/others.dict.yaml"
 
