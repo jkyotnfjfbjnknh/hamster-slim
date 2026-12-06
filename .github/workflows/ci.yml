@@ -204,30 +204,11 @@ jobs:
               sys.exit('Simulator app has the wrong build number or commit identity')
           PY
 
-      # Contract: named options --udid, --app, --output; installs and launches
-      # the simulator .app and captures real PNGs, failing on errors. Its secure
-      # field image is the system keyboard, not the Hamster keyboard.
-      - name: Capture simulator screenshots
-        run: |
-          set -euo pipefail
-          rm -rf "$CI_OUTPUT_DIR/screenshots"
-          mkdir -p "$CI_OUTPUT_DIR/screenshots"
-          bash ci_scripts/simulator-screenshots.sh \
-            --udid "$SIMULATOR_UDID" \
-            --app "$DERIVED_DATA_PATH/Build/Products/Debug-iphonesimulator/Hamster.app" \
-            --output "$CI_OUTPUT_DIR/screenshots" \
-            --require-device 'iPhone 16 Pro Max' \
-            --require-device-type 'com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max' \
-            --require-ios 26.2
-          shopt -s nullglob
-          images=("$CI_OUTPUT_DIR"/screenshots/*.png)
-          ((${#images[@]} > 0)) || { echo '::error::No simulator screenshots produced'; exit 1; }
-          test -s "$CI_OUTPUT_DIR/screenshots/01-main-app-launch-unverified.png"
-          test -s "$CI_OUTPUT_DIR/screenshots/02-system-keyboard-secure.png"
-          for image in "${images[@]}"; do
-            test -s "$image"
-            sips -g pixelWidth -g pixelHeight "$image"
-          done
+      # HamsterSlim: the upstream "Capture simulator screenshots" step was
+      # removed. It only produced Release eye-candy / visual-regression
+      # material, and its simctl usage fails on GitHub macos-26 runners
+      # (NSPOSIXErrorDomain 2 on a booted simulator; runs 1-2 both died
+      # there). This is a personal sideload build: no screenshots needed.
 
       - name: Archive unsigned iPhone app
         run: |
@@ -289,7 +270,6 @@ jobs:
           name: Hamster-${{ env.MARKETING_VERSION }}-b${{ env.BUILD_NUMBER }}-${{ env.SHORT_SHA }}
           path: |
             ${{ env.CI_OUTPUT_DIR }}/*.ipa
-            ${{ env.CI_OUTPUT_DIR }}/screenshots/*.png
           if-no-files-found: error
           retention-days: 30
 
@@ -305,14 +285,14 @@ jobs:
             exit 1
           fi
           shopt -s nullglob
-          assets=("$CI_OUTPUT_DIR/$IPA_NAME" "$CI_OUTPUT_DIR"/screenshots/*.png)
-          ((${#assets[@]} >= 2)) || { echo '::error::IPA or screenshots missing'; exit 1; }
+          assets=("$CI_OUTPUT_DIR/$IPA_NAME")
+          ((${#assets[@]} >= 1)) || { echo '::error::IPA missing'; exit 1; }
           notes="$RUNNER_TEMP/release-notes.md"
           {
             echo "Unsigned iOS build $MARKETING_VERSION ($BUILD_NUMBER), commit $SHORT_SHA."
             echo
             echo 'This IPA is unsigned and cannot be installed on a physical iPhone without independently signing it and its embedded keyboard extensions.'
-            echo 'Screenshots are real simulator captures, but require visual review. The keyboard screenshot shows the system keyboard in a separate secure-field helper, not the Hamster keyboard. No physical-device or keyboard-extension UI test was performed.'
+            echo 'HamsterSlim build: no simulator screenshots are produced. No physical-device or keyboard-extension UI test was performed.'
             echo 'Unit tests: selected HamsterKit StringTest, T9Test and AppInfoTest cases.'
             echo
             echo 'Direct asset downloads:'
