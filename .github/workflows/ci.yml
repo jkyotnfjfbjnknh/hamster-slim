@@ -696,6 +696,8 @@ jobs:
           name: Hamster-${{ env.MARKETING_VERSION }}-b${{ env.BUILD_NUMBER }}-${{ env.SHORT_SHA }}
           path: |
             ${{ env.CI_OUTPUT_DIR }}/*.ipa
+            ${{ github.workspace }}/dict-fixture-full/dict-pack.zip
+            ${{ github.workspace }}/dict-fixture-full/manifest.json
           if-no-files-found: error
           retention-days: 30
 
