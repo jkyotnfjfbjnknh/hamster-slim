@@ -162,11 +162,17 @@ class KeyboardToolbarView: NibLessView {
     }
   }
 
+  /// 3.2.20 修复：九键下文预测展示中（已上屏、userInputKey 为空，但
+  /// predictionCandidates 非空）时，候选栏须顶替常用功能栏。3.2.19 的
+  /// 可见性逻辑只看 userInputKey，上屏后候选栏立刻被藏回，预测词写进
+  /// suggestions 也显示不出来（皇上真机实证「根本没有预测」）。
+  private var predictionBarActive: Bool { !rimeContext.predictionCandidates.isEmpty }
+
   private func updateDoubaoQuickSymbolBar() {
     guard doubaoQuickSymbolBar.superview != nil else { return }
     let show = isDoubaoSymbolLayer(keyboardContext.keyboardType) && rimeContext.userInputKey.isEmpty
     doubaoQuickSymbolBar.isHidden = !show
-    if rimeContext.userInputKey.isEmpty { commonFunctionBar.isHidden = show }
+    if rimeContext.userInputKey.isEmpty { commonFunctionBar.isHidden = show || predictionBarActive }
   }
 
   /// 提示序号：连点时只让最后一次的隐藏生效。
@@ -364,8 +370,8 @@ class KeyboardToolbarView: NibLessView {
           self.doubaoToastLabel.alpha = 0
           self.commonFunctionBar.alpha = 1
         }
-        self.commonFunctionBar.isHidden = !userInputKey.isEmpty
-        self.candidateBarView.isHidden = userInputKey.isEmpty
+        self.commonFunctionBar.isHidden = !userInputKey.isEmpty || self.predictionBarActive
+        self.candidateBarView.isHidden = userInputKey.isEmpty && !self.predictionBarActive
         self.updateDoubaoQuickSymbolBar()
         if !candidateBarView.isHidden, candidateBarView.superview == nil {
           candidateBarView.setStyle(self.style)
