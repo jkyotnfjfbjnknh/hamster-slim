@@ -231,8 +231,11 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
           staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
         } else {
           if button.row + 1 == keyboardRows.endIndex {
-            // 空格键不设置宽度约束
-            if button.column == 1 || button.column + 1 == row.endIndex {
+            // 空格键不设置宽度约束，吃掉底行剩余宽度。3.2.21 起底行是
+            // [123, #+=, 空格]，空格成了最后一键，必须按动作判空格，
+            // 不能再按「最后一键 = 系统键固定宽」的位置假设，否则空格
+            // 会被压成系统键宽。
+            if button.item.action != .space, button.column == 1 || button.column + 1 == row.endIndex {
               staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: lowerSystemButtonWidth.percentageValue!))
             }
           } else {

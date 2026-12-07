@@ -23,6 +23,16 @@ public extension RimeContext {
     let url = AppGroupResolver.resolvedGroupURL?
       .appendingPathComponent("next_word_learned.json")
     let created = NextWordPredictor(storeURL: url)
+    // 3.2.21: 语料统计表随词库包落在 Rime build 目录（组 Rime/build 优先，
+    // SharedSupport/build 次之，沙盒 SharedSupport 兜底）；无表时预测器
+    // 自动只用学习 + 种子表。
+    let buildDirs: [URL] = [
+      FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("build", isDirectory: true),
+      FileManager.appGroupSharedSupportDirectoryURL.appendingPathComponent("build", isDirectory: true),
+      FileManager.sandboxSharedSupportDirectory.appendingPathComponent("build", isDirectory: true),
+    ]
+    created.fileTable = NextWordFileTable(
+      candidateURLs: buildDirs.map { $0.appendingPathComponent("nextword.tsv") })
     predictionPredictorStorage = created
     return created
   }

@@ -16,6 +16,9 @@ public final class NextWordPredictor {
   private let storeURL: URL?
   private var dirty = false
 
+  /// 语料统计表（3.2.21，随词库包下发）。查表序：学习 → 统计表 → 种子表兜底。
+  public var fileTable: NextWordFileTable?
+
   private static let maxHeads = 400
   private static let maxNextPerHead = 12
 
@@ -35,6 +38,7 @@ public final class NextWordPredictor {
   /// 给出 `word` 之后的下文预测（最多 limit 个）。非中文或无搭配时返回空。
   public func predictions(after word: String, limit: Int = 9) -> [String] {
     guard Self.isPredictable(word) else { return [] }
+    fileTable?.reloadIfNeeded()
     guard let head = lookupHead(for: word) else { return [] }
 
     var result: [String] = []
@@ -51,7 +55,11 @@ public final class NextWordPredictor {
         result.append(next)
       }
     }
-    // 2) 种子搭配：原序补齐
+    // 2) 语料统计表：真词频序补齐（3.2.21）
+    for next in fileTable?.nextWords(after: head) ?? [] where !result.contains(next) {
+      result.append(next)
+    }
+    // 3) 种子搭配：原序兜底（统计表未覆盖的词头与搭配缺口）
     for next in NextWordSeeds.table[head] ?? [] where !result.contains(next) {
       result.append(next)
     }
@@ -64,7 +72,7 @@ public final class NextWordPredictor {
     if word.count > 2 { candidates.append(String(word.suffix(2))) }
     if word.count > 1 { candidates.append(String(word.suffix(1))) }
     for c in candidates {
-      if NextWordSeeds.table[c] != nil || learned[c] != nil {
+      if NextWordSeeds.table[c] != nil || learned[c] != nil || (fileTable?.contains(c) ?? false) {
         return c
       }
     }

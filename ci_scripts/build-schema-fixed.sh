@@ -256,6 +256,20 @@ if [ -n "$DEPLOYER" ]; then
   fi
   echo "verified: melt_eng letter prism built clean; no melt_eng_t9; t9 has no English translator"
 fi
+# Next-word corpus table (3.2.21, full profile only): bigram statistics
+# counted offline from conversational corpora (xiaohuangji + subtitle
+# chats, segmented with the rime-ice dictionary itself). It ships inside
+# build/ so the dict-pack installer — which only carries build/ — takes
+# it to the device, where the keyboard predictor reads it from the Rime
+# build directory. The bundled core profile intentionally has no table:
+# the predictor falls back to its baked-in seed table until a full pack
+# has been downloaded.
+if [ "$DICT_PROFILE" = "full" ] && [ -n "$DEPLOYER" ]; then
+  cp "$ROOT/ci_scripts/assets/nextword.tsv" "$WORK/shared/build/nextword.tsv" \
+    || die "nextword.tsv asset copy failed"
+  [ -s "$WORK/shared/build/nextword.tsv" ] || die "nextword.tsv missing in build/"
+  echo "nextword corpus table copied into build/ (full profile)"
+fi
 # Core profile, part 2 (after deployment): the compiled core table is
 # already in shared/build, so the base dictionary SOURCE (16.6 MB of
 # text) no longer ships in SharedSupport.zip — on device the table is

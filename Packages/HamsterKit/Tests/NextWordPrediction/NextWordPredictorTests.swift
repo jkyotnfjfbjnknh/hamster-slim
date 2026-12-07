@@ -79,4 +79,55 @@ final class NextWordPredictorTests: XCTestCase {
     let p2 = NextWordPredictor(storeURL: url)
     XCTAssertEqual(p2.predictions(after: "我").first, "开会")
   }
+
+  // MARK: - 3.2.21 语料统计表（NextWordFileTable）
+
+  private func makeFileTable(_ contents: String) throws -> (NextWordFileTable, URL) {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("nextword-test-\(UUID().uuidString).tsv")
+    try contents.write(to: url, atomically: true, encoding: .utf8)
+    let table = NextWordFileTable(candidateURLs: [url])
+    table.reloadIfNeeded()
+    return (table, url)
+  }
+
+  func testFileTableLoadsAndAnswers() throws {
+    let (table, url) = try makeFileTable("我\t需要,了,必须\n知道\t的,我,我们\n")
+    defer { try? FileManager.default.removeItem(at: url) }
+    XCTAssertEqual(table.headCount, 2)
+    XCTAssertEqual(table.nextWords(after: "我"), ["需要", "了", "必须"])
+    XCTAssertTrue(table.contains("知道"))
+    XCTAssertFalse(table.contains("他"))
+  }
+
+  func testFileTableBeatsSeedsButYieldsToLearning() throws {
+    let (table, url) = try makeFileTable("我\t需要,了\n")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let p = makePredictor()
+    p.fileTable = table
+    // 统计表排在种子表之前：第一位是统计表的「需要」，种子的「想」随后补齐
+    let preds = p.predictions(after: "我")
+    XCTAssertEqual(preds.first, "需要")
+    XCTAssertTrue(preds.contains("想"))
+    // 学习层最高：学过的搭配顶到统计表之前
+    p.record(previous: "我", next: "开会")
+    XCTAssertEqual(p.predictions(after: "我").first, "开会")
+  }
+
+  func testFileTableSuffixFallback() throws {
+    let (table, url) = try makeFileTable("武器\t装备,弹药\n")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let p = makePredictor()
+    p.fileTable = table
+    // 整词不在任何表里时，尾 2 字命中统计表
+    XCTAssertEqual(p.predictions(after: "没有武器"), ["装备", "弹药"])
+  }
+
+  func testMissingFileTableFallsBackToSeeds() {
+    let p = makePredictor()
+    p.fileTable = NextWordFileTable(candidateURLs: [
+      FileManager.default.temporaryDirectory.appendingPathComponent("no-such-nextword.tsv")
+    ])
+    XCTAssertEqual(p.predictions(after: "我").first, "想")
+  }
 }

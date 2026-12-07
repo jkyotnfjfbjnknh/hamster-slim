@@ -15,7 +15,9 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
 //    [.delimiter, .chineseNineGrid(Symbol(char: "ABC")), .chineseNineGrid(Symbol(char: "DEF")), .backspace],
     [.chineseNineGrid(Symbol(char: "GHI")), .chineseNineGrid(Symbol(char: "JKL")), .chineseNineGrid(Symbol(char: "MNO")), .cleanSpellingArea],
     [.chineseNineGrid(Symbol(char: "PQRS")), .chineseNineGrid(Symbol(char: "TUV")), .chineseNineGrid(Symbol(char: "WXYZ"))],
-    [.keyboardType(.classifySymbolic), .keyboardType(.numericNineGrid), .space, .keyboardType(.alphabetic(.lowercased))],
+    // 3.2.21（皇上令）：底行去掉空格右边的中英切换键、空格填满；123 与
+    // #+= 对调。英文输入皇上用系统键盘，本布局不再留切换键。
+    [.keyboardType(.numericNineGrid), .keyboardType(.classifySymbolic), .space],
   ]
 
   static let insets = UIEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
@@ -133,7 +135,8 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
    */
   open func lowerSystemButtonWidth(for context: KeyboardContext) -> KeyboardLayoutItemWidth {
     // 豆包风格（3.2.7 r8，伊森真机 IMG_1430/1431 九键量得：123 = 180–292px、空格 306–636、中英 650–763，943px 宽）：
-    // 「123」「中/英」各 0.1345 行宽（含按键内边距），空格占剩余。
+    // 系统键各 0.1345 行宽（含按键内边距），空格占剩余。3.2.21 起底行
+    // 只剩「123」「#+=」两个系统键，中英键已撤，空格吃掉其份额。
     if isDoubaoLayout(context) { return .percentage(0.1345) }
     return .percentage(0.13)
   }
