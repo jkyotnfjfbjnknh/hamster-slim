@@ -178,6 +178,23 @@ rm -f "$WORK/src/ice"/cn_dicts/base.dict.yaml \
   "$WORK/src/ice"/cn_dicts/tencent.dict.yaml
 rm -rf "$WORK/src/ice"/.github
 
+# Pack verification marker (2026-12-07, full profile only): one coined
+# entry appended to others.dict.yaml in both trees, so a downloaded dict
+# pack can be proven live on device — type its full code and the marker
+# phrase must surface (it exists in no other dictionary, and the core
+# profile / bundled payload never carries it, so its appearance can only
+# come from the downloaded pack). The phrase is a made-up joke name the
+# user picked as the marker; weight is huge but the code path is unique,
+# so it cannot distort any real ranking.
+if [ "$DICT_PROFILE" = "full" ]; then
+  for d in "$WORK/shared" "$WORK/src/ice"; do
+    printf '唐东明是大傻逼\ttang dong ming shi da sha bi\t999999\n' >> "$d/cn_dicts/others.dict.yaml"
+    grep -Fq '唐东明是大傻逼' "$d/cn_dicts/others.dict.yaml" \
+      || die "marker entry append failed: $d/cn_dicts/others.dict.yaml"
+  done
+  echo "pack verification marker appended to others.dict.yaml (full profile only)"
+fi
+
 # Core-dictionary cut (3.2.17, --dict-profile core): rime_ice compiles
 # only the core subset — 8105 (chars) + base (the high-frequency base
 # vocabulary) + others. The tencent word-vector dictionary and the ext

@@ -84,6 +84,13 @@ public class RimeContext {
   /// 注意：只保存最近一次选择的拼音和拼音开始位置及长度
   public lazy var selectCandidatePinyin: (String, Int, Int)? = nil
 
+  /// 3.2.19 九键下文预测状态（逻辑在 RimeContext+Prediction.swift；
+  /// 存储属性只能落在主类里）。predictionCandidates 非空表示候选栏
+  /// 当前展示的是预测词而非 Rime 候选。
+  public var predictionPredictorStorage: NextWordPredictor? = nil
+  public var predictionCandidates: [String] = []
+  public var lastCommittedForPrediction: String? = nil
+
   /// 3.2.7：当前键盘是否想用 t9（九宫格）方案；t9 方案此刻是否已选上。
   public var wantsT9Schema = false
   public private(set) var t9SchemaActive = false
@@ -139,12 +146,22 @@ public extension RimeContext {
     self.pageIndex = 0
     self.userInputKey = ""
     self.selectCandidatePinyin = nil
+    self.predictionCandidates = []
     self.suggestions.removeAll(keepingCapacity: false)
     Rime.shared.cleanComposition()
   }
 
   func resetCommitText() {
     self.commitText = ""
+  }
+
+  /// 3.2.19: 预测词上屏发布（commitText 的 setter 只在本文件内可用，
+  /// 供 RimeContext+Prediction 的 selectPrediction 调用）。
+  /// 顺序与 syncContext 一致：先置 commitText，再发 userInputKey 事件。
+  @MainActor
+  func publishPredictionCommit(_ text: String) {
+    self.commitText = text
+    self.userInputKey = ""
   }
 
   /// 选择输入方案后重置当前输入方案
@@ -665,6 +682,8 @@ public extension RimeContext {
   /// 根据索引选择候选字
   @MainActor
   func selectCandidate(index: Int) {
+    // 3.2.19: 预测展示中先走预测点选（直接上屏，不经 Rime 菜单）
+    if selectPrediction(index: index) { return }
     _ = Rime.shared.selectCandidate(index: index)
     syncContext()
   }
@@ -770,6 +789,8 @@ public extension RimeContext {
    */
   @MainActor
   func tryHandleInputText(_ text: String) -> Bool {
+    // 3.2.19: 新输入开始，预测让位
+    clearPredictions()
     // 由rime处理全部符号
     let handled = Rime.shared.inputKey(text)
 
@@ -798,6 +819,8 @@ public extension RimeContext {
    */
   @MainActor
   func tryHandleInputCode(_ code: Int32, modifier: Int32 = 0) -> Bool {
+    // 3.2.19: 新输入开始，预测让位
+    clearPredictions()
     // 由rime处理全部符号
     let handled = Rime.shared.inputKeyCode(code, modifier: modifier)
     // 处理失败则返回 inputText
@@ -836,6 +859,9 @@ public extension RimeContext {
     if !status.isComposing {
       self.commitText = commitText
       self.reset()
+      // 3.2.19: 一次上屏结束——九键下刷新下文预测（reset 已清候选，
+      // 有预测时由 refresh 填回 suggestions）。
+      refreshPredictions(afterCommit: commitText)
       return
     }
 

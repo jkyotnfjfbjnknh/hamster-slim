@@ -712,6 +712,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func deleteBackward() {
+    // 3.2.19: 预测展示中退格——先撤预测（正被删的很可能就是预测所依据的上屏词）
+    if !rimeContext.predictionCandidates.isEmpty {
+      rimeContext.clearPredictions()
+      rimeContext.suggestions = []
+      rimeContext.lastCommittedForPrediction = nil
+    }
     guard !rimeContext.userInputKey.isEmpty else {
       // 获取光标前后上下文，用于删除需要光标居中的符号
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
