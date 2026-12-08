@@ -343,8 +343,13 @@ public extension ChineseNineGridKeyboard {
     let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     // 当 symbol 非字母数字，顶码上屏
     if !symbol.isMatch(regex: "\\w.*") {
-      if let first = rimeContext.suggestions.first {
+      // 顶码上屏只在组字中成立（suggestions 是引擎候选）。预测展示时
+      // suggestions 装的是预测词、并不组字，照旧逻辑会把预测首词误
+      // 上屏再跟标点（3.2.24 修）：此时只清预测、标点照常上屏。
+      if !rimeContext.userInputKey.isEmpty, let first = rimeContext.suggestions.first {
         keyboardContext.textDocumentProxy.insertText(first.title)
+        rimeContext.reset()
+      } else if !rimeContext.predictionCandidates.isEmpty {
         rimeContext.reset()
       }
       keyboardContext.textDocumentProxy.insertText(symbol)

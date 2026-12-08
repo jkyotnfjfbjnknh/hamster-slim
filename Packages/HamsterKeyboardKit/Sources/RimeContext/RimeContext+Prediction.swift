@@ -41,8 +41,12 @@ public extension RimeContext {
   /// commitText 为空/非中文时只清状态、不触发。
   @MainActor
   func refreshPredictions(afterCommit text: String) {
+    // 3.2.24: 空上屏（引擎启动完成等无上屏的 sync）不许清预测——
+    // 3.2.22 真机实测：弹出时播好的种被随后到达的启动 sync 抹掉，
+    // 表现为「刚弹出来没有、移动光标才有」。预测的清除另有专路
+    // （新输入 clearPredictions、切字段 reset、退格分支）。
+    if text.isEmpty { return }
     if let previous = lastCommittedForPrediction,
-       !text.isEmpty,
        NextWordPredictor.isPredictable(previous),
        NextWordPredictor.isPredictable(text)
     {

@@ -100,6 +100,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     refreshDoubaoReturnKeySoon()
     // 3.2.22: 键盘刚弹出时按光标前文播种九键下文预测（无前文则无预测）
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
+    // 3.2.24: 弹出瞬间前文代理可能还没绑好、方案也可能没切完，稍后再
+    // 补播一次（真机实测：即时播种赶不上，移动光标才有）。补播只在
+    // 仍未组字时生效，已开始打字不打扰。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+      guard let self = self else { return }
+      self.rimeContext.seedPredictionsFromDocumentContext(self.textDocumentProxy.documentContextBeforeInput)
+    }
 //    viewWillHandleDictationResult()
     #if DEBUG
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
