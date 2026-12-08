@@ -370,16 +370,32 @@ class KeyboardToolbarView: NibLessView {
           self.doubaoToastLabel.alpha = 0
           self.commonFunctionBar.alpha = 1
         }
-        self.commonFunctionBar.isHidden = !userInputKey.isEmpty || self.predictionBarActive
-        self.candidateBarView.isHidden = userInputKey.isEmpty && !self.predictionBarActive
-        self.updateDoubaoQuickSymbolBar()
-        if !candidateBarView.isHidden, candidateBarView.superview == nil {
-          candidateBarView.setStyle(self.style)
-          addSubview(candidateBarView)
-          candidateBarView.fillSuperview()
-        }
+        self.refreshCandidateBarVisibility()
       }
       .store(in: &subscriptions)
+    // 3.2.23: 预测变化也要翻面候选栏——播种（弹出/光标移动）不改
+    // userInputKey，只订 userInputKey 时预测算出来了也显示不出来。
+    rimeContext.predictionCandidatesPublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self else { return }
+        guard !keyboardContext.enableEmbeddedInputMode else { return }
+        self.refreshCandidateBarVisibility()
+      }
+      .store(in: &subscriptions)
+  }
+
+  /// 候选栏/功能栏显隐的唯一裁决处：组字中或预测在场时候选栏显示。
+  private func refreshCandidateBarVisibility() {
+    let userInputKey = rimeContext.userInputKey
+    commonFunctionBar.isHidden = !userInputKey.isEmpty || predictionBarActive
+    candidateBarView.isHidden = userInputKey.isEmpty && !predictionBarActive
+    updateDoubaoQuickSymbolBar()
+    if !candidateBarView.isHidden, candidateBarView.superview == nil {
+      candidateBarView.setStyle(style)
+      addSubview(candidateBarView)
+      candidateBarView.fillSuperview()
+    }
   }
 
   /// 点田字钮打开工具箱（由 KeyboardRootView 接管）；没有接管时退回原来的「打开主 App」。

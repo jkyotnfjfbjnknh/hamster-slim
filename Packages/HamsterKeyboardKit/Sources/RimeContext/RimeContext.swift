@@ -88,8 +88,21 @@ public class RimeContext {
   /// 存储属性只能落在主类里）。predictionCandidates 非空表示候选栏
   /// 当前展示的是预测词而非 Rime 候选。
   public var predictionPredictorStorage: NextWordPredictor? = nil
-  public var predictionCandidates: [String] = []
+  /// 3.2.23: 预测变化单独发版——工具栏候选栏的显隐原先只挂在
+  /// userInputKey 的发布上，上屏路径恰好总伴随 userInputKey 变化才
+  /// 没暴露；3.2.22 的播种不碰 userInputKey，预测算出来了工具栏
+  /// 却不翻面。didSet 模式与 userInputKey 一致。
+  public var predictionCandidates: [String] = [] {
+    didSet {
+      predictionCandidatesSubject.send(predictionCandidates)
+    }
+  }
   public var lastCommittedForPrediction: String? = nil
+
+  private let predictionCandidatesSubject = PassthroughSubject<[String], Never>()
+  public var predictionCandidatesPublished: AnyPublisher<[String], Never> {
+    predictionCandidatesSubject.eraseToAnyPublisher()
+  }
 
   /// 3.2.7：当前键盘是否想用 t9（九宫格）方案；t9 方案此刻是否已选上。
   public var wantsT9Schema = false
