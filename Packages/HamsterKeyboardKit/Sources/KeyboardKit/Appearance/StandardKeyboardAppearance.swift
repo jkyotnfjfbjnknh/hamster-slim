@@ -466,12 +466,19 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     // 透明占位类按键（none、字符边距、emoji）不改。玻璃关、自定义配色方案不走这里，和 b24 一样。
     if isLiquidGlassEnabled, action.buttonBackgroundColorForAllStates == nil {
       let dark = keyboardContext.hasDarkColorScheme
+      // 动作型回车（搜索/前往/发送/完成…，即非 .return/.newLine 的
+      // primary）：前景按通用规则是白字，底色必须照系统键盘给蓝，
+      // 否则浅色下白字白底、键面空白（3.2.25 修；普通换行仍同色）。
+      if case .primary(let type) = action, !type.isSystemAction {
+        return isPressed ? Self.glassBluePressed : .systemBlue
+      }
       if isPressed { return dark ? Self.glassDarkPressed : Self.glassLightPressed }
       return dark ? Self.glassDarkKey : .white
     }
     return action.buttonBackgroundColor(for: keyboardContext, isPressed: isPressed)
   }
 
+  private static let glassBluePressed = UIColor(red: 0.0, green: 0.35, blue: 0.85, alpha: 1)
   private static let glassDarkKey = UIColor(red: 0x44 / 255, green: 0x44 / 255, blue: 0x44 / 255, alpha: 1)
   private static let glassDarkPressed = UIColor(red: 0x68 / 255, green: 0x68 / 255, blue: 0x68 / 255, alpha: 1)
   private static let glassLightPressed = UIColor(red: 0xC8 / 255, green: 0xCB / 255, blue: 0xD2 / 255, alpha: 1)
