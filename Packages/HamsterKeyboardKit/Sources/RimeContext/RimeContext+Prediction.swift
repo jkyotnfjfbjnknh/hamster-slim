@@ -95,4 +95,15 @@ public extension RimeContext {
   func clearPredictions() {
     predictionCandidates = []
   }
+
+  /// 键盘弹出/光标落位时按光标前文播种预测（3.2.22）：此前预测只在
+  /// 本次会话内上屏后才触发，键盘一弹出是空白。播种只算预测、不记
+  /// 学习（不是真实发生的上屏词对）；组字中不播种。
+  @MainActor
+  func seedPredictionsFromDocumentContext(_ context: String?) {
+    guard t9SchemaActive, userInputKey.isEmpty else { return }
+    guard let tail = NextWordPredictor.documentTailForPrediction(context) else { return }
+    lastCommittedForPrediction = tail
+    applyPredictions(after: tail)
+  }
 }

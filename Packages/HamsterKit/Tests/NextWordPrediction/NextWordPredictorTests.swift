@@ -123,6 +123,28 @@ final class NextWordPredictorTests: XCTestCase {
     XCTAssertEqual(p.predictions(after: "没有武器"), ["装备", "弹药"])
   }
 
+  // MARK: - 3.2.22 弹出播种：光标前文取尾
+
+  func testDocumentTailExtraction() {
+    typealias P = NextWordPredictor
+    XCTAssertNil(P.documentTailForPrediction(nil))
+    XCTAssertNil(P.documentTailForPrediction(""))
+    XCTAssertNil(P.documentTailForPrediction("hello"))
+    XCTAssertNil(P.documentTailForPrediction("你好，")) // 尾随标点截断后为空
+    XCTAssertEqual(P.documentTailForPrediction("你好"), "你好")
+    XCTAssertEqual(P.documentTailForPrediction("我想想，今天去哪"), "今天去哪")
+    XCTAssertEqual(P.documentTailForPrediction("abc我们"), "我们")
+    XCTAssertEqual(P.documentTailForPrediction("价格是100元"), "元")
+    // 超过 8 字只取尾 8 字
+    XCTAssertEqual(P.documentTailForPrediction("一二三四五六七八九十"), "三四五六七八九十")
+    // 取到的尾必可预测
+    if let tail = P.documentTailForPrediction("就这么说定了，我们明天") {
+      XCTAssertTrue(P.isPredictable(tail))
+    } else {
+      XCTFail("应取到尾部中文")
+    }
+  }
+
   func testMissingFileTableFallsBackToSeeds() {
     let p = makePredictor()
     p.fileTable = NextWordFileTable(candidateURLs: [

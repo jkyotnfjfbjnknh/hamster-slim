@@ -122,4 +122,19 @@ public final class NextWordPredictor {
       (0x4E00 ... 0x9FFF).contains(scalar.value)
     }
   }
+
+  /// 键盘弹出/光标移动时，从光标前文取尾部连续中文（最多 8 字）作预测
+  /// 种子（3.2.22）。标点、空格、字母、数字都会截断；前文为空或尾部
+  /// 不是中文时返回 nil（无从预测）。返回的字符串必过 isPredictable。
+  public static func documentTailForPrediction(_ context: String?) -> String? {
+    guard let context, !context.isEmpty else { return nil }
+    var tail: [Character] = []
+    for ch in context.reversed() {
+      guard ch.unicodeScalars.allSatisfy({ (0x4E00 ... 0x9FFF).contains($0.value) }) else { break }
+      tail.append(ch)
+      if tail.count == 8 { break }
+    }
+    guard !tail.isEmpty else { return nil }
+    return String(tail.reversed())
+  }
 }

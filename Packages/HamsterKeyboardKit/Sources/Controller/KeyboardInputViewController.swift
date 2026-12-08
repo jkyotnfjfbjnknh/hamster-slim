@@ -98,6 +98,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     rebuildKeyboardIfReturnKeyTypeChanged()
     lastDoubaoHasText = nil
     refreshDoubaoReturnKeySoon()
+    // 3.2.22: 键盘刚弹出时按光标前文播种九键下文预测（无前文则无预测）
+    rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
 //    viewWillHandleDictationResult()
     #if DEBUG
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -632,6 +634,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 3.2.18: 光标移动后英文联想清空（下一次文本变化时按新位置重算）。
     keyboardContext.englishSuggestionStore.clear()
     refreshDoubaoReturnKeySoon()
+    // 3.2.22: 光标落到新位置后，按新位置的前文重播种九键下文预测
+    rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
   }
 
   /// 当 Document 中的 text 即将发生变化时，通知输入委托。
@@ -669,6 +673,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
     // 3.2.18: 英文联想按最新文本重算
     refreshEnglishSuggestions()
+
+    // 3.2.22: 文本变化后按光标前文重播种九键下文预测（组字中自动跳过；
+    // 本键盘自己的上屏也会走到这里，播种结果与上屏刷新一致、无副作用）
+    rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
   }
 
   /// 3.2.18: 英文（字母）布局的前端联想：文本变化后按光标前文重算；
