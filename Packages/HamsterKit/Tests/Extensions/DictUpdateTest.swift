@@ -191,7 +191,7 @@ final class DictUpdateTest: XCTestCase {
   func testBundledBaselineVersion() async throws {
     XCTAssertNil(DictUpdateStore.installedVersion)
     XCTAssertEqual(DictUpdateStore.currentDictVersion, DictUpdateStore.bundledDictVersion)
-    XCTAssertEqual(DictUpdateStore.bundledDictVersion, "20261207.0")
+    XCTAssertEqual(DictUpdateStore.bundledDictVersion, "0")
     XCTAssertTrue(DictManifestValidation.isNewer("20261207.1", than: DictUpdateStore.currentDictVersion))
     XCTAssertFalse(DictManifestValidation.isNewer("20261207.0", than: DictUpdateStore.currentDictVersion))
 

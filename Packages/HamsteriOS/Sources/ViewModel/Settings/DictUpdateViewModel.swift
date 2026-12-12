@@ -26,10 +26,10 @@ final class DictUpdateViewModel {
     !(DictUpdateStore.manifestURLString ?? "").isEmpty
   }
 
-  /// 当前词库版本展示：装过下载词库显示其版本，否则显示内置基线
-  /// 版本号（3.2.17 起内置只是核心词库，基线号低于任何正式词库包）
+  /// 当前词库版本展示：装过下载词库显示其版本，否则明示无内置
+  /// 词库（3.2.26 砖版：不下载词库包键盘无候选）
   var currentVersionText: String {
-    DictUpdateStore.installedVersion ?? "\(DictUpdateStore.bundledDictVersion)（内置核心词库）"
+    DictUpdateStore.installedVersion ?? "无内置词库（须下载词库包）"
   }
 
   var statusText: String {

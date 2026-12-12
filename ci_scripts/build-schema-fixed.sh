@@ -12,7 +12,11 @@ WORK=""
 KEEP_WORK=0
 DEPLOYER=""
 THIRD_PARTY_NOTICES=""
-# Dictionary profile (3.2.17): "core" ships the slim build — rime_ice
+# Dictionary profile (3.2.17): "none" (3.2.26) ships zero dictionary
+# data — no dict sources, no prebuilt .bin; the app is a brick until a
+# dict pack is downloaded through the dict-update channel. Schema/config/
+# lua/opencc/symbols stay so the downloaded pack (build/ only) completes
+# a working setup. "core" ships the slim build — rime_ice
 # compiles only the core subset (8105 + base + others) and the big dict
 # sources stay out of the package; the full dictionary is delivered by
 # the dict-update channel instead. "full" keeps every dictionary (used
@@ -39,7 +43,7 @@ first app launch and no .bin file is claimed to be precompiled.
 Options:
   --deployer FILE              macOS rime_deployer compatible with librime 1.17
   --third-party-notices FILE   copy release third-party-notices.zip into archive
-  --dict-profile core|full     dictionary subset to compile/ship (default full)
+  --dict-profile core|full|none  dictionary subset to compile/ship (default full)
   --out DIR                    output directory (default Resources/SharedSupport)
   --keep-work                  retain the temporary source/deploy tree
   -h, --help                   show this help
@@ -65,9 +69,16 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$DICT_PROFILE" in
-  core|full) ;;
-  *) die "unknown --dict-profile: $DICT_PROFILE (expected core or full)" ;;
+  core|full|none) ;;
+  *) die "unknown --dict-profile: $DICT_PROFILE (expected core, full or none)" ;;
 esac
+# Brick profile never runs the deployer: there is nothing to compile and
+# no .bin may ship. A supplied deployer is ignored, not an error, so CI
+# can switch profiles without changing its invocation.
+if [ "$DICT_PROFILE" = "none" ] && [ -n "$DEPLOYER" ]; then
+  echo "none profile: ignoring supplied deployer (no dictionary to compile)"
+  DEPLOYER=""
+fi
 [ -n "$OUT" ] || OUT="${ROOT}/Resources/SharedSupport"
 
 for c in curl tar unzip zip python3; do need_cmd "$c"; done
@@ -222,6 +233,22 @@ PY
   done
 fi
 
+# Brick cut (3.2.26, --dict-profile none): every dictionary source
+# leaves both trees. What stays is the non-dictionary scaffolding the
+# downloaded dict pack needs around its build/ artifacts: schema and
+# config YAML, lua translators, opencc tables, symbol tables. The
+# English wordlist resource is removed from the app bundle separately
+# (Packages/HamsterKeyboardKit english_words.txt).
+if [ "$DICT_PROFILE" = "none" ]; then
+  for d in "$WORK/shared" "$WORK/src/ice"; do
+    rm -rf "$d/cn_dicts" "$d/en_dicts"
+    rm -f "$d/rime_ice.dict.yaml" "$d/melt_eng.dict.yaml" \
+      "$d/radical_pinyin.dict.yaml" "$d/custom_phrase.txt" \
+      "$d/custom_phrase_t9.txt"
+  done
+  echo "none profile: stripped all dictionary sources from both trees"
+fi
+
 # Optional binary deployment. This is deliberately an explicit input because
 # vtable/module registration and generated table formats must match librime.
 MODE="source-only"
@@ -306,6 +333,9 @@ META
 if [ "$DICT_PROFILE" = "core" ]; then
   echo "dict-builtin-version=20261207.0" >> "$WORK/shared/Licenses/BUILD-METADATA.txt"
 fi
+if [ "$DICT_PROFILE" = "none" ]; then
+  echo "dict-builtin-version=0" >> "$WORK/shared/Licenses/BUILD-METADATA.txt"
+fi
 
 mkdir -p "$OUT"
 rm -f "$OUT/SharedSupport.zip" "$OUT/rime-ice.zip"
@@ -323,7 +353,9 @@ for path in (shared, ice):
         if bad: raise SystemExit(f'corrupt ZIP member: {bad}')
 with zipfile.ZipFile(shared) as z:
     names = set(z.namelist())
-    required = {'default.yaml', 'hamster.yaml', 'rime_ice.schema.yaml', 'rime_ice.dict.yaml', 't9.schema.yaml'}
+    required = {'default.yaml', 'hamster.yaml', 'rime_ice.schema.yaml', 't9.schema.yaml'}
+    if profile != 'none':
+        required.add('rime_ice.dict.yaml')
     missing = sorted(required - names)
     if missing: raise SystemExit('SharedSupport missing: ' + ', '.join(missing))
     if 'melt_eng.custom.yaml' in names: raise SystemExit('SharedSupport must not contain melt_eng.custom.yaml (digit-projects the shared letter prism)')
@@ -337,7 +369,13 @@ with zipfile.ZipFile(shared) as z:
     # Dictionary profile invariants (3.2.17): core ships no big dict
     # sources and its rime_ice.dict.yaml must not import them; full
     # keeps every dictionary source.
-    dict_yaml = z.read('rime_ice.dict.yaml').decode('utf-8')
+    if profile == 'none':
+        # Brick invariants: no dictionary source, no prebuilt table,
+        # in either zip (checked again for the user zip below).
+        bad = [n for n in names if n.endswith('.dict.yaml') or n.endswith('.bin')
+               or n.startswith(('cn_dicts/', 'en_dicts/'))]
+        if bad: raise SystemExit(f'none profile ships dictionary data: {sorted(bad)}')
+    dict_yaml = z.read('rime_ice.dict.yaml').decode('utf-8') if 'rime_ice.dict.yaml' in names else ''
     imports = set(re.findall(r'^\s*-\s*(cn_dicts/\w+)', dict_yaml, re.M))
     if profile == 'core':
         for gone in ('cn_dicts/base.dict.yaml', 'cn_dicts/ext.dict.yaml', 'cn_dicts/tencent.dict.yaml'):
@@ -347,10 +385,15 @@ with zipfile.ZipFile(shared) as z:
             raise SystemExit(f'core profile still imports ext/tencent: {sorted(imports)}')
         if not {'cn_dicts/8105', 'cn_dicts/base', 'cn_dicts/others'} <= imports:
             raise SystemExit(f'core profile lost core imports: {sorted(imports)}')
-    else:
+    elif profile == 'full':
         for kept in ('cn_dicts/base.dict.yaml', 'cn_dicts/ext.dict.yaml', 'cn_dicts/tencent.dict.yaml'):
             if kept not in names:
                 raise SystemExit(f'full profile missing dict source {kept}')
+if profile == 'none':
+    with zipfile.ZipFile(ice) as z:
+        bad = [n for n in z.namelist() if n.endswith('.dict.yaml') or n.endswith('.bin')
+               or n.startswith(('cn_dicts/', 'en_dicts/'))]
+        if bad: raise SystemExit(f'none profile user zip ships dictionary data: {sorted(bad)}')
 print(f'validated {mode} (dict profile: {profile}): {shared} and {ice}')
 PY
 printf '%s\n' "Wrote $OUT/SharedSupport.zip" "Wrote $OUT/rime-ice.zip" "Mode: $MODE"

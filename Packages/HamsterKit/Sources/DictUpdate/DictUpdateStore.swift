@@ -35,11 +35,10 @@ public enum DictUpdateStore {
     return try? DictManifestValidation.validatedHTTPSURL(raw)
   }
 
-  /// 内置词库（随包核心集）的版本基线（3.2.17 瘦身版起）。内置词库
-  /// 只编核心子集、全量靠下载词库包补齐，故基线必须低于任何正式
-  /// 词库包版本（首个正式包为 20261207.1），保证用户填入地址后
-  /// 永远能被提示更新到全量包，而不是被判「已是最新」卡住。
-  public static let bundledDictVersion = "20261207.0"
+  /// 内置词库版本基线。3.2.26 起安装包零字库（砖版）：全部词库
+  /// 靠下载词库包，基线为 0，保证填入地址后任何正式词库包都会被
+  /// 提示下载，而不是被判「已是最新」卡住。
+  public static let bundledDictVersion = "0"
 
   /// 当前生效的词库版本：装过下载词库用其版本，否则为内置基线。
   /// 版本比较一律走这个值，不直接用 installedVersion（其 nil 只
