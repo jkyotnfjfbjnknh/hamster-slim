@@ -77,6 +77,15 @@ public class CandidateWordsCollectionView: UICollectionView {
     self.register(CandidateWordCell.self, forCellWithReuseIdentifier: CandidateWordCell.identifier)
 
     self.backgroundColor = UIColor.clear
+
+    // 3.2.27: iOS 26+ scroll edge effect 会在矮候选行上下叠出整行模糊
+    // （xtool 以 iOS 27.1 SDK 链接后 automatic 样式生效），候选文字须完全清晰，四边全关。
+    if #available(iOS 26.0, *) {
+      topEdgeEffect.isHidden = true
+      bottomEdgeEffect.isHidden = true
+      leftEdgeEffect.isHidden = true
+      rightEdgeEffect.isHidden = true
+    }
     // 水平划动状态下不允许垂直划动
     self.showsHorizontalScrollIndicator = false
     self.alwaysBounceHorizontal = true
