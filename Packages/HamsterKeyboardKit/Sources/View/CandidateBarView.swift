@@ -59,6 +59,8 @@ public class CandidateBarView: NibLessView {
   }()
 
   /// 液态玻璃竖屏候选栏布局（豆包风格与液态玻璃互斥，此路径天然不含豆包）。
+  /// 字母布局英文联想没有拼音预编辑行，不占拼音行与下方 10pt 留空，
+  /// 候选 cell 直接用满候选栏高度。
   var usesLiquidGlassDividerLayout: Bool {
     keyboardContext.isLiquidGlassEnabled
       && keyboardContext.deviceType == .phone
@@ -66,6 +68,7 @@ public class CandidateBarView: NibLessView {
       && keyboardContext.interfaceOrientation.isPortrait
       && !keyboardContext.enableEmbeddedInputMode
       && keyboardContext.swipePaging
+      && !keyboardContext.keyboardType.isAlphabetic
   }
 
   /// 同步刷新分割线显隐；复用 layoutSubviews 中已有的分割线判断，不新增条件。
@@ -307,7 +310,7 @@ public class CandidateBarView: NibLessView {
   /// 激活视图约束
   override public func activateViewConstraints() {
     let buttonInsets = layoutConfig.buttonInsets
-    let codingAreaHeight: CGFloat = keyboardContext.heightOfCodingArea
+    let codingAreaHeight: CGFloat = keyboardContext.keyboardType.isAlphabetic ? 0 : keyboardContext.heightOfCodingArea
     let controlStateHeight: CGFloat = keyboardContext.heightOfToolbar - (keyboardContext.enableEmbeddedInputMode ? 0 : codingAreaHeight)
       - (usesLiquidGlassDividerLayout && !usesDoubaoLayout ? Self.liquidGlassDividerGap : 0)
     let candidatesView = keyboardContext.swipePaging ? candidatesArea : candidatesPagingArea

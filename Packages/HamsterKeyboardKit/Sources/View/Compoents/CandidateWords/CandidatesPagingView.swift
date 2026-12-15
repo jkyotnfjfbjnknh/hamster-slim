@@ -261,7 +261,9 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
+    let heightOfCodingArea: CGFloat =
+      (keyboardContext.enableEmbeddedInputMode || keyboardContext.keyboardType.isAlphabetic)
+        ? 0 : keyboardContext.heightOfCodingArea
     // 候选 cell 24pt：工具栏 40pt − 拼音行 15pt − 上留白 1pt；18pt 候选字行高约 21.6pt，上下各留约 1.2pt
     let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 

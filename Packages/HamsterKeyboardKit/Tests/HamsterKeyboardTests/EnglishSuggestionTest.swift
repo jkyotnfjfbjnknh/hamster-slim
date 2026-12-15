@@ -168,7 +168,80 @@ final class EnglishSuggestionTest: XCTestCase {
     XCTAssertTrue(store.candidates.isEmpty)
   }
 
-  // MARK: - 包内真实词表
+  // MARK: - 外挂词库包词表（build/english_words.txt）
+
+  private func makeTempWordlistDir() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("EnglishSuggestionTest-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+    return dir
+  }
+
+  private func writeWordlist(_ content: String, to url: URL, mtime: TimeInterval) throws {
+    try content.write(to: url, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSince1970: mtime)],
+      ofItemAtPath: url.path)
+  }
+
+  func testExternalWordlistFileLoadsFromPackBuildDirectory() throws {
+    let dir = try makeTempWordlistDir()
+    let url = dir.appendingPathComponent("english_words.txt")
+    try writeWordlist("# header\nhello\nhelp\nworld\n", to: url, mtime: 1_000)
+
+    let store = EnglishSuggestionStore(wordlistURLs: [url])
+    store.warmUp()
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help", "hello"])
+  }
+
+  func testExternalWordlistFileReloadsAfterPackUpdate() throws {
+    let dir = try makeTempWordlistDir()
+    let url = dir.appendingPathComponent("english_words.txt")
+    try writeWordlist("hello\nhelp\n", to: url, mtime: 1_000)
+
+    let store = EnglishSuggestionStore(wordlistURLs: [url])
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help", "hello"])
+
+    // 词库包更新替换词表（mtime 变化）后，下一次查询自动重载。
+    try writeWordlist("helm\nhello\n", to: url, mtime: 2_000)
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["helm", "hello"])
+  }
+
+  func testMissingExternalWordlistGivesEmptyAndAppearsLater() throws {
+    let dir = try makeTempWordlistDir()
+    let url = dir.appendingPathComponent("english_words.txt")
+
+    // 旧词库包没有 english_words.txt：联想为空、不崩。
+    let store = EnglishSuggestionStore(wordlistURLs: [url])
+    store.warmUp()
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertTrue(store.candidates.isEmpty)
+
+    // 之后安装带词表的新词库包，无需重启 store 即可出联想。
+    try writeWordlist("hello\nhelp\n", to: url, mtime: 1_000)
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help", "hello"])
+  }
+
+  func testWordlistFileCandidateOrderPrefersFirstExistingFile() throws {
+    let dir = try makeTempWordlistDir()
+    let first = dir.appendingPathComponent("build/english_words.txt")
+    let second = dir.appendingPathComponent("shared/english_words.txt")
+    try FileManager.default.createDirectory(at: first.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try writeWordlist("help\n", to: first, mtime: 1_000)
+    try writeWordlist("hello\n", to: second, mtime: 1_000)
+
+    let store = EnglishSuggestionStore(wordlistURLs: [first, second])
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help"])
+  }
+
+  // MARK: - 砖版包内零字库
 
   func testBundledWordlistAbsentInBrick() {
     // 砖版包内零字库：无外挂词库时英文联想为空，不崩。

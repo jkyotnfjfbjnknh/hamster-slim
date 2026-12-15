@@ -157,6 +157,11 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   open func buttonImage(for action: KeyboardAction) -> UIImage? {
     // 液态玻璃（iOS 26 样式）：换行键和系统一样显示 ↵ 图标。
     if isLiquidGlassEnabled, case .primary = action { return UIImage(systemName: "return.left") }
+    // 液态玻璃九宫格：空格右侧切英文键显示地球图标（动作仍是切到英文键盘）。
+    if isLiquidGlassEnabled, keyboardContext.keyboardType.isChineseNineGrid,
+       case .keyboardType(let type) = action, type.isAlphabetic {
+      return hamsterUIImage.keyboardGlobe
+    }
     let image = action.standardButtonImage(for: keyboardContext)
     // 豆包风格：⇧ 18.5pt 常规（r3 真机 ⇧ 42×37px ≈ 19.6×17.3pt，3.2.1 的 20.5pt Medium 大 11%）。
     if isDoubaoStyleEnabled, keyboardContext.deviceType == .phone, let image = image {

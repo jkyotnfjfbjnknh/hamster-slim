@@ -266,6 +266,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   }
 
   /// 液态玻璃竖屏新几何（与 CandidateBarView.usesLiquidGlassDividerLayout 同一组条件）。
+  /// 字母布局英文联想无拼音行，不扣拼音行与下方留空。
   private var usesLiquidGlassDividerLayout: Bool {
     keyboardContext.isLiquidGlassEnabled
       && keyboardContext.deviceType == .phone
@@ -273,6 +274,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
       && keyboardContext.interfaceOrientation.isPortrait
       && !keyboardContext.enableEmbeddedInputMode
       && keyboardContext.swipePaging
+      && !keyboardContext.keyboardType.isAlphabetic
   }
 
   private var doubaoCellHeight: CGFloat {
@@ -314,7 +316,9 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
+    let heightOfCodingArea: CGFloat =
+      (keyboardContext.enableEmbeddedInputMode || keyboardContext.keyboardType.isAlphabetic)
+        ? 0 : keyboardContext.heightOfCodingArea
     // 候选 cell 高 = 工具栏 − 拼音行 − 上留白 1pt；液态玻璃竖屏再扣拼音下方留空，
     // 使 cell 与候选区实际高度匹配（展开态同样扣，保持旧展开态行高）。
     let liquidGlassGap: CGFloat = usesLiquidGlassDividerLayout ? CandidateBarView.liquidGlassDividerGap : 0

@@ -296,6 +296,16 @@ if [ "$DICT_PROFILE" = "full" ] && [ -n "$DEPLOYER" ]; then
     || die "nextword.tsv asset copy failed"
   [ -s "$WORK/shared/build/nextword.tsv" ] || die "nextword.tsv missing in build/"
   echo "nextword corpus table copied into build/ (full profile)"
+  # English completion wordlist (3.2.30): brick build ships zero bundled
+  # lexicon; the external dict pack carries build/english_words.txt (same
+  # channel as nextword.tsv). Generated from the already-extracted pinned
+  # rime-ice tree so no extra download is needed. Old packs without this
+  # file remain valid (English suggestions stay empty).
+  python3 "$ROOT/ci_scripts/build-english-wordlist.py" \
+    "$WORK/shared/build/english_words.txt" --source-dir "$WORK/src/ice" \
+    || die "english wordlist generation failed"
+  [ -s "$WORK/shared/build/english_words.txt" ] || die "english_words.txt missing in build/"
+  echo "english completion wordlist generated into build/ (full profile)"
 fi
 # Core profile, part 2 (after deployment): the compiled core table is
 # already in shared/build, so the base dictionary SOURCE (16.6 MB of
@@ -389,6 +399,8 @@ with zipfile.ZipFile(shared) as z:
         for kept in ('cn_dicts/base.dict.yaml', 'cn_dicts/ext.dict.yaml', 'cn_dicts/tencent.dict.yaml'):
             if kept not in names:
                 raise SystemExit(f'full profile missing dict source {kept}')
+        if mode != 'source-only' and 'build/english_words.txt' not in names:
+            raise SystemExit('full profile missing build/english_words.txt (English completion wordlist)')
 if profile == 'none':
     with zipfile.ZipFile(ice) as z:
         bad = [n for n in z.namelist() if n.endswith('.dict.yaml') or n.endswith('.bin')

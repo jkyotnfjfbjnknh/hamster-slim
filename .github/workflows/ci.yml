@@ -383,6 +383,7 @@ jobs:
             '-only-testing:HamsterKeyboardKitTests/KeyboardPathEnglishTest/testKeyboardPathEnglishAssociation' \
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testNineGridHasNoSwipeUpActions' \
             '-only-testing:HamsterKeyboardKitTests/EnglishSuggestionTest' \
+            '-only-testing:HamsterKeyboardKitTests/NineGridGlobeKeyTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify keyboard-path test actually ran and passed

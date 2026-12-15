@@ -15,8 +15,8 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
 //    [.delimiter, .chineseNineGrid(Symbol(char: "ABC")), .chineseNineGrid(Symbol(char: "DEF")), .backspace],
     [.chineseNineGrid(Symbol(char: "GHI")), .chineseNineGrid(Symbol(char: "JKL")), .chineseNineGrid(Symbol(char: "MNO")), .cleanSpellingArea],
     [.chineseNineGrid(Symbol(char: "PQRS")), .chineseNineGrid(Symbol(char: "TUV")), .chineseNineGrid(Symbol(char: "WXYZ"))],
-    // 3.2.21（皇上令）：底行去掉空格右边的中英切换键、空格填满；123 与
-    // #+= 对调。英文输入皇上用系统键盘，本布局不再留切换键。
+    // 3.2.21：底行 [123, #+=, 空格]。液态玻璃风格下在空格右侧
+    // 追加地球键切英文（见 bottomActions(for:context:)），其他风格保持原样。
     [.keyboardType(.numericNineGrid), .keyboardType(.classifySymbolic), .space],
   ]
 
@@ -43,8 +43,17 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
     result.append(inputActions[0])
     result.append(inputActions[1])
     result.append(inputActions[2] + lowerTrailingActions(for: inputActions, context: context))
-    result.append(inputActions[3])
+    result.append(bottomActions(for: inputActions, context: context))
     return result
+  }
+
+  /// 九宫格底行。液态玻璃（iOS 26 样式）下在空格右侧追加地球键，
+  /// 点击切到英文键盘（与 26 键英文底行的中英切换键对称）；
+  /// 其他风格（含豆包）保持原来的 [123, #+=, 空格] 不变。
+  open func bottomActions(for actions: KeyboardActionRows, context: KeyboardContext) -> KeyboardActions {
+    let row = actions[3]
+    guard context.isLiquidGlassEnabled else { return row }
+    return row + [.keyboardType(.alphabetic(.lowercased))]
   }
 
   open func items(for actions: KeyboardActionRows, context: KeyboardContext) -> KeyboardLayoutItemRows {

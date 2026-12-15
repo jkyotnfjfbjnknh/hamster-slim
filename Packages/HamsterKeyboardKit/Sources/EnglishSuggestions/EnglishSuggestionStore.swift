@@ -8,11 +8,12 @@
 //  不在空格时自动替换。切走字母布局后候选清空、组件完全让位。
 //
 //  索引懒加载：扩展启动不预载，首次切到英文布局（warmUp）或首次
-//  英文输入（update）时才从包内资源 english_words.txt 建索引。
-//  词表 22,430 词、文本约 183 KB；解析后是两个并行 [String]
-//  （原形 + 小写形），内存量级约 2-3 MB，远低于键盘扩展上限。
-//  每次查询全表前缀扫描 + 命中集按（词长、字母序）排序取前 3，
-//  命中集通常只有几十个词，单次耗时在毫秒内。
+//  英文输入（update）时才从外挂词库包的 build/english_words.txt 建索引。
+//  砖版包内零字库；词表随 DictUpdate 词库包下发（与 nextword.tsv 同路），
+//  旧词库包没有该文件时联想为空、不崩。词表 22,430 词、文本约 183 KB；
+//  解析后是两个并行 [String]（原形 + 小写形），内存量级约 2-3 MB，
+//  远低于键盘扩展上限。每次查询全表前缀扫描 + 命中集按（词长、字母序）
+//  排序取前 3，命中集通常只有几十个词，单次耗时在毫秒内。
 //
 
 import Combine
@@ -26,21 +27,50 @@ public final class EnglishSuggestionStore: ObservableObject {
   /// 光标前正在输入的词（点选替换时按它的长度回删）。
   public private(set) var currentWord: String = ""
 
-  private var index: EnglishCompletionIndex?
-  private let indexProvider: () -> EnglishCompletionIndex?
+  /// 测试注入的固定索引（nil 表示模拟词表缺失）。
+  private var fixedIndex: EnglishCompletionIndex?
+  private let usesFixedIndex: Bool
+
+  /// 外挂词表文件（默认路径见 defaultWordlistURLs()）。
+  private let wordListFile: EnglishWordListFile?
 
   /// 刚点选上屏的词：在它被改动之前不再对它出联想，
   /// 免得上屏后立刻又弹出它自己的更长补全。
   private var suppressedWord: String?
 
   public init() {
-    self.indexProvider = { EnglishSuggestionStore.loadBundledIndex() }
+    self.fixedIndex = nil
+    self.usesFixedIndex = false
+    self.wordListFile = EnglishWordListFile(candidateURLs: Self.defaultWordlistURLs())
   }
 
   /// 测试用：注入现成索引（或 nil 模拟词表缺失）。
   init(index: EnglishCompletionIndex?) {
-    self.index = index
-    self.indexProvider = { index }
+    self.fixedIndex = index
+    self.usesFixedIndex = true
+    self.wordListFile = nil
+  }
+
+  /// 测试用：从给定词表文件路径读取（可验重载与旧包缺文件）。
+  init(wordlistURLs: [URL]) {
+    self.fixedIndex = nil
+    self.usesFixedIndex = false
+    self.wordListFile = EnglishWordListFile(candidateURLs: wordlistURLs)
+  }
+
+  /// 词表候选路径：组 Rime/build 优先，其次组 SharedSupport/build、
+  /// 键盘沙盒 Rime/build（无完全访问时的同步落点）、沙盒 SharedSupport/build。
+  static func defaultWordlistURLs() -> [URL] {
+    [
+      FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("build", isDirectory: true)
+        .appendingPathComponent("english_words.txt"),
+      FileManager.appGroupSharedSupportDirectoryURL.appendingPathComponent("build", isDirectory: true)
+        .appendingPathComponent("english_words.txt"),
+      FileManager.sandboxUserDataDirectory.appendingPathComponent("build", isDirectory: true)
+        .appendingPathComponent("english_words.txt"),
+      FileManager.sandboxSharedSupportDirectory.appendingPathComponent("build", isDirectory: true)
+        .appendingPathComponent("english_words.txt"),
+    ]
   }
 
   /// 首次切到英文布局时调用：提前把索引建好，首个按键不卡。
@@ -49,9 +79,8 @@ public final class EnglishSuggestionStore: ObservableObject {
   }
 
   private func loadedIndex() -> EnglishCompletionIndex? {
-    if let index = index { return index }
-    index = indexProvider()
-    return index
+    if usesFixedIndex { return fixedIndex }
+    return wordListFile?.reloadIfNeeded()
   }
 
   /// 文本变化后重算联想。contextAfterInput 开头紧跟字母说明光标
@@ -98,12 +127,5 @@ public final class EnglishSuggestionStore: ObservableObject {
     suppressedWord = candidate.text
     currentWord = candidate.text
     if !candidates.isEmpty { candidates = [] }
-  }
-
-  private static func loadBundledIndex() -> EnglishCompletionIndex? {
-    guard let url = Bundle.module.url(forResource: "english_words", withExtension: "txt"),
-          let text = try? String(contentsOf: url, encoding: .utf8)
-    else { return nil }
-    return EnglishCompletionIndex(wordlistText: text)
   }
 }
