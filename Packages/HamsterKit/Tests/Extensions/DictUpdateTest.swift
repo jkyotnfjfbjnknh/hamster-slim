@@ -185,15 +185,15 @@ final class DictUpdateTest: XCTestCase {
     XCTAssertEqual(stub.downloadCount, 0)
   }
 
-  /// 内置基线（3.2.17）：没装过下载词库时，当前版本是内置基线
-  /// 20261207.0；清单同为基线版本判已是最新，正式包 20261207.1
-  /// 必须判有更新——瘦身版「重度依赖外挂词库」靠这条不被卡死。
+  /// 内置基线（砖版）：没装过下载词库时，当前版本是内置基线
+  /// "0"；清单同为基线版本判已是最新，正式包 20261207.1
+  /// 必须判有更新——砖版「重度依赖外挂词库」靠这条不被卡死。
   func testBundledBaselineVersion() async throws {
     XCTAssertNil(DictUpdateStore.installedVersion)
     XCTAssertEqual(DictUpdateStore.currentDictVersion, DictUpdateStore.bundledDictVersion)
     XCTAssertEqual(DictUpdateStore.bundledDictVersion, "0")
     XCTAssertTrue(DictManifestValidation.isNewer("20261207.1", than: DictUpdateStore.currentDictVersion))
-    XCTAssertFalse(DictManifestValidation.isNewer("20261207.0", than: DictUpdateStore.currentDictVersion))
+    XCTAssertFalse(DictManifestValidation.isNewer("0", than: DictUpdateStore.currentDictVersion))
 
     let pack = try makePackZip()
     let stub = StubDictTransport()
