@@ -432,6 +432,11 @@ public class KeyboardContext: ObservableObject {
     }
     let height = CGFloat(hamsterConfiguration?.toolbar?.heightOfToolbar ?? 55)
     // 液态玻璃（iOS 26 样式）：按真机截图，系统候选区比我们高约 7pt。
+    // 竖屏改为 +17（40→57）：加高的 10pt 落在拼音与候选之间的留空（见 CandidateBarView.liquidGlassDividerGap），
+    // 候选 cell 高度不变，观感向系统九键靠拢；横屏保持 +7 不变。
+    if isLiquidGlassEnabled, interfaceOrientation.isPortrait {
+      return height + 17
+    }
     return isLiquidGlassEnabled ? height + 7 : height
   }
 

@@ -396,6 +396,7 @@ class KeyboardToolbarView: NibLessView {
       addSubview(candidateBarView)
       candidateBarView.fillSuperview()
     }
+    candidateBarView.refreshLiquidGlassDivider()
   }
 
   /// 点田字钮打开工具箱（由 KeyboardRootView 接管）；没有接管时退回原来的「打开主 App」。

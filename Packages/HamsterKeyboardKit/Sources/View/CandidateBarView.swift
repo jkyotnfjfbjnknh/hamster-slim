@@ -35,6 +35,55 @@ public class CandidateBarView: NibLessView {
   /// 待真机对比后按实测值再调（只改这一处）。
   static let phoneticLeadingMargin: CGFloat = 12
 
+  /// 液态玻璃竖屏：拼音行与候选区之间的留空（拼音下方垫高，横向分割线居中于此）。
+  /// 10pt 与工具栏 +17、行高 53 一起构成总高 −2 的方程；非该路径下不参与布局。
+  static let liquidGlassDividerGap: CGFloat = 10
+
+  /// 液态玻璃竖屏：拼音行下方的留空容器（非该路径不加入视图树）。
+  private lazy var phoneticBottomGap: UIView = {
+    let view = UIView(frame: .zero)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.backgroundColor = .clear
+    view.isUserInteractionEnabled = false
+    return view
+  }()
+
+  /// 液态玻璃竖屏：拼音与候选之间的横向分割线，颜色用系统 separator 随深浅色取色。
+  private lazy var liquidGlassDivider: UIView = {
+    let view = UIView(frame: .zero)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .separator
+    view.isHidden = true
+    return view
+  }()
+
+  /// 液态玻璃竖屏候选栏布局（豆包风格与液态玻璃互斥，此路径天然不含豆包）。
+  var usesLiquidGlassDividerLayout: Bool {
+    keyboardContext.isLiquidGlassEnabled
+      && keyboardContext.deviceType == .phone
+      && !keyboardContext.isKeyboardFloating
+      && keyboardContext.interfaceOrientation.isPortrait
+      && !keyboardContext.enableEmbeddedInputMode
+      && keyboardContext.swipePaging
+  }
+
+  /// 同步刷新分割线显隐；复用 layoutSubviews 中已有的分割线判断，不新增条件。
+  /// 候选栏已在场时打字只改拼音文字与候选数据、bounds 不变，不触发 layoutSubviews，
+  /// 分割线会停留在隐藏（有预测词时打字即此情形），故由工具栏在翻面裁决后同步调用。
+  func refreshLiquidGlassDivider() {
+    setNeedsLayout()
+    layoutIfNeeded()
+  }
+
+  /// 分割线显隐单点判定：竖屏 + 组字中 + 有候选 + 收起态才显示。
+  var shouldShowLiquidGlassDivider: Bool {
+    usesLiquidGlassDividerLayout
+      && keyboardContext.candidatesViewState.isCollapse()
+      && !(phoneticLabel.text ?? "").isEmpty
+      && !rimeContext.suggestions.isEmpty
+  }
+
   /// 拼音Label
   lazy var phoneticLabel: UILabel = {
     let label = UILabel(frame: .zero)
@@ -173,6 +222,9 @@ public class CandidateBarView: NibLessView {
       stateImageView.image = stateImage(lastDoubaoState)
       doubaoSeparator.isHidden = !lastDoubaoState.isCollapse()
     }
+    if usesLiquidGlassDividerLayout {
+      liquidGlassDivider.isHidden = !shouldShowLiquidGlassDivider
+    }
     super.layoutSubviews()
   }
 
@@ -257,6 +309,7 @@ public class CandidateBarView: NibLessView {
     let buttonInsets = layoutConfig.buttonInsets
     let codingAreaHeight: CGFloat = keyboardContext.heightOfCodingArea
     let controlStateHeight: CGFloat = keyboardContext.heightOfToolbar - (keyboardContext.enableEmbeddedInputMode ? 0 : codingAreaHeight)
+      - (usesLiquidGlassDividerLayout && !usesDoubaoLayout ? Self.liquidGlassDividerGap : 0)
     let candidatesView = keyboardContext.swipePaging ? candidatesArea : candidatesPagingArea
 
     /// 内嵌模式
@@ -324,22 +377,40 @@ public class CandidateBarView: NibLessView {
       updateDoubaoConstraints()
     } else {
       if keyboardContext.swipePaging {
+        // 液态玻璃竖屏：拼音下方垫 10pt 留空，候选区与展开按钮一起下移，分割线居中于留空。
+        if usesLiquidGlassDividerLayout {
+          addSubview(phoneticBottomGap)
+          addSubview(liquidGlassDivider)
+          NSLayoutConstraint.activate([
+            phoneticBottomGap.leadingAnchor.constraint(equalTo: leadingAnchor),
+            phoneticBottomGap.trailingAnchor.constraint(equalTo: trailingAnchor),
+            phoneticBottomGap.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
+            phoneticBottomGap.heightAnchor.constraint(equalToConstant: Self.liquidGlassDividerGap),
+
+            liquidGlassDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+            liquidGlassDivider.trailingAnchor.constraint(equalTo: candidatesTrailingAnchor, constant: -8),
+            liquidGlassDivider.heightAnchor.constraint(equalToConstant: 1),
+            liquidGlassDivider.centerYAnchor.constraint(equalTo: phoneticBottomGap.centerYAnchor),
+          ])
+        }
+        let candidatesTopAnchor: NSLayoutYAxisAnchor =
+          usesLiquidGlassDividerLayout ? phoneticBottomGap.bottomAnchor : phoneticLabel.bottomAnchor
         NSLayoutConstraint.activate([
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.phoneticLeadingMargin),
           phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
-          candidatesView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
+          candidatesView.topAnchor.constraint(equalTo: candidatesTopAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
           candidatesView.trailingAnchor.constraint(equalTo: candidatesTrailingAnchor, constant: -8),
 
           controlStateView.heightAnchor.constraint(equalTo: controlStateView.widthAnchor, multiplier: 1.0),
-          controlStateView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
+          controlStateView.topAnchor.constraint(equalTo: candidatesTopAnchor),
           controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor),
           controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
-        ] + clearInputButtonConstraints(top: phoneticLabel.bottomAnchor, height: controlStateHeight))
+        ] + clearInputButtonConstraints(top: candidatesTopAnchor, height: controlStateHeight))
       } else {
         NSLayoutConstraint.activate([
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.phoneticLeadingMargin),
@@ -390,6 +461,10 @@ public class CandidateBarView: NibLessView {
     if usesDoubaoLayout { doubaoSeparator.isHidden = state == .expand }
 
     keyboardContext.candidatesViewState = state
+    // 先赋值再判定，判定读的是新状态。
+    if usesLiquidGlassDividerLayout {
+      liquidGlassDivider.isHidden = !shouldShowLiquidGlassDivider
+    }
   }
 
   // 状态图片

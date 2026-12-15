@@ -98,7 +98,12 @@ public extension KeyboardLayoutConfiguration
     if context.isLiquidGlassEnabled, !context.isKeyboardFloating, context.deviceType == .phone,
        context.interfaceOrientation.isPortrait, min(context.screenSize.width, context.screenSize.height) >= 428
     {
-      return .standardPhoneProMax
+      // 工具栏 47→57(+10) 与四行行高 56→53(−12) 合计总高 −2，与系统九键齐平；
+      // 键高靠竖直内边距 5.5→4.5 保 44pt。只改这条液态玻璃竖屏路径，不动全局默认值。
+      var config = KeyboardLayoutConfiguration.standardPhoneProMax
+      config.rowHeight = Self.liquidGlassPhoneProMaxRowHeight
+      config.buttonInsets = Self.liquidGlassPhoneProMaxButtonInsets
+      return config
     }
     return standard(
       forDevice: context.isKeyboardFloating ? .phone : context.deviceType,
@@ -303,6 +308,12 @@ public extension KeyboardLayoutConfiguration
    标准 iPhone Pro Max 纵向行高
    */
   static var standardPhoneProMaxRowHeight = 56.0
+
+  /// 液态玻璃竖屏 iPhone Pro Max 行高：56 → 53，四行让出 12pt，与工具栏 +10 组成总高 −2。
+  static var liquidGlassPhoneProMaxRowHeight = 53.0
+
+  /// 液态玻璃竖屏 iPhone Pro Max 按键内边距：竖直 5.5 → 4.5，键高 = 53 − 9 = 44pt。
+  static var liquidGlassPhoneProMaxButtonInsets = UIEdgeInsets(top: 4.5, left: 3, bottom: 4.5, right: 3)
 
   /**
    The standard config for an iPhone Pro Max in landscape.
