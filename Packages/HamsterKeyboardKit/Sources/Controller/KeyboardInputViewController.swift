@@ -698,6 +698,17 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     }
   }
 
+  /// 3.2.31: 字母布局经 textDocumentProxy 直接插入/删除后，真机不会回调
+  /// textDidChange（它只在外部改文、移动光标等时来），所以输入路径必须自己
+  /// 触发英文联想重算；代理里的文本要等一拍才更新，放到下一轮主线程再读。
+  func scheduleEnglishSuggestionsRefresh() {
+    guard keyboardContext.keyboardType.isAlphabetic else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.refreshEnglishSuggestions()
+    }
+  }
+
   /// 豆包风格：输入框有无文字决定发送/搜索等蓝色回车键是否显示为灰色（App Store as3）。
   /// 只用 textDocumentProxy.hasText，不需要完全访问。插入/删除后代理里的文字要等一拍才更新，所以放到下一轮主线程。
   func refreshDoubaoReturnKeySoon() {
@@ -745,6 +756,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       } else {
         textDocumentProxy.deleteBackward(range: keyboardBehavior.backspaceRange)
       }
+      scheduleEnglishSuggestionsRefresh()
       return
     }
 
@@ -766,6 +778,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   open func deleteBackward(times: Int) {
     textDocumentProxy.deleteBackward(times: times)
+    scheduleEnglishSuggestionsRefresh()
   }
 
   open func insertSymbol(_ symbol: Symbol) {
@@ -841,6 +854,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   open func insertText(_ text: String) {
     if keyboardContext.keyboardType.isAlphabetic {
       textDocumentProxy.insertText(autoSpacePrefix(for: text) + text)
+      scheduleEnglishSuggestionsRefresh()
       return
     }
 
@@ -1464,6 +1478,7 @@ private extension KeyboardInputViewController {
     } else {
       textDocumentProxy.insertText(autoSpacePrefix(for: text) + text)
     }
+    scheduleEnglishSuggestionsRefresh()
     refreshDoubaoReturnKeySoon()
 
     // 检测是否需要返回主键盘

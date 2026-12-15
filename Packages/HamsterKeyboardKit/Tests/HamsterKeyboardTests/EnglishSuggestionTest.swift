@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import HamsterKit
 import UIKit
 import XCTest
 
@@ -241,6 +242,47 @@ final class EnglishSuggestionTest: XCTestCase {
     XCTAssertEqual(store.candidates.map { $0.text }, ["help"])
   }
 
+  // MARK: - 3.2.31 真机输入路径（字母直上屏不回调 textDidChange）
+
+  func testDirectAlphabeticInsertRefreshesSuggestionsWithoutTextDidChange() throws {
+    let groupDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("EnglishSuggestionInputPath-\(UUID().uuidString)", isDirectory: true)
+    let buildDir = groupDir.appendingPathComponent("InputSchema/Rime/build", isDirectory: true)
+    try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
+    try "help\nhello\n".write(
+      to: buildDir.appendingPathComponent("english_words.txt"),
+      atomically: true,
+      encoding: .utf8)
+    addTeardownBlock {
+      AppGroupResolver.forceGroupURL = nil
+      AppGroupResolver.forceUnavailable = false
+      try? FileManager.default.removeItem(at: groupDir)
+    }
+    AppGroupResolver.forceUnavailable = false
+    AppGroupResolver.forceGroupURL = groupDir
+
+    let controller = FakeProxyKeyboardInputViewController()
+    controller.keyboardContext.hamsterConfiguration = HamsterConfiguration(
+      keyboard: KeyboardConfiguration(liquidGlassStyle: true, doubaoStyle: false))
+    controller.keyboardContext.setKeyboardType(.alphabetic(.lowercased))
+
+    // 真机字母键走 insertSymbol -> insertTextPatch 直接改 documentProxy，
+    // 不经过 insertText 的 alphabetic 分支，也不会回调 textDidChange。
+    for ch in "hel" {
+      controller.insertSymbol(Symbol(char: String(ch)))
+    }
+
+    // 英文联想刷新被安排到下一轮主线程（等代理文本更新），这里等它跑完。
+    let refreshed = expectation(description: "english suggestions refreshed after direct insert")
+    DispatchQueue.main.async { refreshed.fulfill() }
+    wait(for: [refreshed], timeout: 2)
+
+    XCTAssertEqual(controller.keyboardContext.englishSuggestionStore.currentWord, "hel")
+    XCTAssertEqual(
+      controller.keyboardContext.englishSuggestionStore.candidates.map { $0.text },
+      ["help", "hello"])
+  }
+
   // MARK: - 砖版包内零字库
 
   func testBundledWordlistAbsentInBrick() {
@@ -250,5 +292,14 @@ final class EnglishSuggestionTest: XCTestCase {
     store.update(contextBeforeInput: "hell", contextAfterInput: nil)
     XCTAssertTrue(store.candidates.isEmpty,
                   "brick build has no bundled wordlist, got \(store.candidates.map { $0.text })")
+  }
+}
+
+/// 测试用控制器：把文档代理换成内存假代理，走控制器真实的直上屏路径。
+private final class FakeProxyKeyboardInputViewController: KeyboardInputViewController {
+  let fakeProxy = FakeTextDocumentProxy()
+
+  override var mainTextDocumentProxy: UITextDocumentProxy {
+    fakeProxy
   }
 }
