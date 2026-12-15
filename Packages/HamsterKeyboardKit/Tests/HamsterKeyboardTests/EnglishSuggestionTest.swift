@@ -170,15 +170,12 @@ final class EnglishSuggestionTest: XCTestCase {
 
   // MARK: - 包内真实词表
 
-  func testBundledWordlistLoads() {
+  func testBundledWordlistAbsentInBrick() {
+    // 砖版包内零字库：无外挂词库时英文联想为空，不崩。
     let store = EnglishSuggestionStore()
     store.warmUp()
     store.update(contextBeforeInput: "hell", contextAfterInput: nil)
-    XCTAssertTrue(store.candidates.map { $0.text }.contains("hello"),
-                  "bundled wordlist should complete 'hell' with 'hello', got \(store.candidates.map { $0.text })")
-    store.update(contextBeforeInput: "worl", contextAfterInput: nil)
-    XCTAssertEqual(store.candidates.map { $0.text }.first, "world")
-    store.update(contextBeforeInput: "don'", contextAfterInput: nil)
-    XCTAssertEqual(store.candidates.map { $0.text }.first, "don't")
+    XCTAssertTrue(store.candidates.isEmpty,
+                  "brick build has no bundled wordlist, got \(store.candidates.map { $0.text })")
   }
 }
