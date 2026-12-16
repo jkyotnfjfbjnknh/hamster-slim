@@ -220,12 +220,16 @@ final class EnglishSuggestionTest: XCTestCase {
   }
 
   func testStoreCapsRenderedCandidatesAtMax() {
-    let letters = Array("abcdefghijklmnopqrstuvwxyz")
-    let words = (0 ..< 45).map { offset in
-      "zz" + String(letters[offset % 26]) + String(letters[offset / 26])
+    let letters: [Character] = Array("abcdefghijklmnopqrstuvwxyz")
+    var words: [String] = []
+    words.reserveCapacity(45)
+    for offset in 0 ..< 45 {
+      let first = String(letters[offset % 26])
+      let second = String(letters[offset / 26])
+      words.append("zz" + first + second)
     }
     let store = EnglishSuggestionStore(index: EnglishCompletionIndex(words: words))
-    store.update(contextBeforeInput: "zz", contextAfterInput: nil)
+    store.update(contextBeforeInput: "zz", contextAfterInput: nil as String?)
     // 有上限地放开：最多 30 个，不全量渲染 45 个。
     XCTAssertEqual(store.candidates.count, EnglishSuggestionStore.maxCandidates)
     XCTAssertEqual(EnglishSuggestionStore.maxCandidates, 30)
