@@ -113,6 +113,13 @@ public extension CandidateSuggestion {
   func attributeString(showIndex: Bool, showComment: Bool, style: CandidateBarStyle) -> NSAttributedString {
     let result = NSMutableAttributedString()
 
+    // 3.2.37: 粘贴项加「粘贴」字样与普通候选区分，字体/颜色沿用现有候选风格。
+    if isPasteboardHint {
+      let pasteColor = style.candidateCommentTextColor
+      let pasteAttributeString = NSAttributedString(string: "粘贴 ", attributes: [.foregroundColor: pasteColor, .font: style.candidateCommentFont])
+      result.append(pasteAttributeString)
+    }
+
     let label = label.trimmingCharacters(in: .whitespaces)
     if showIndex, !label.isEmpty {
       let labelColor = isAutocomplete ? style.preferredCandidateLabelColor : style.candidateLabelColor

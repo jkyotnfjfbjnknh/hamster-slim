@@ -63,6 +63,8 @@ public enum SettingsSubView: String {
   case debugOptions
   /// 词库更新（3.2.15，用户自填地址）
   case dictUpdate
+  /// 粘贴板提示（3.2.37，引导去系统设置允许粘贴）
+  case pasteboardHint
 
 
   /// 空页面

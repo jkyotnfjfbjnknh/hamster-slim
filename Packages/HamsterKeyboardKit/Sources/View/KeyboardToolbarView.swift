@@ -176,6 +176,12 @@ class KeyboardToolbarView: NibLessView {
       && !keyboardContext.englishSuggestionStore.candidates.isEmpty
   }
 
+  /// 3.2.37: 粘贴板提示项在场时也要顶替常用功能栏（仅非豆包分支）。
+  private var pasteboardHintBarActive: Bool {
+    !keyboardContext.isDoubaoStyleEnabled
+      && keyboardContext.pasteboardHintStore.hintCandidate != nil
+  }
+
   private func updateDoubaoQuickSymbolBar() {
     guard doubaoQuickSymbolBar.superview != nil else { return }
     let show = isDoubaoSymbolLayer(keyboardContext.keyboardType) && rimeContext.userInputKey.isEmpty
@@ -403,6 +409,15 @@ class KeyboardToolbarView: NibLessView {
         self.refreshCandidateBarVisibility()
       }
       .store(in: &subscriptions)
+    // 3.2.37: 粘贴板提示出现/消失时翻面候选栏。
+    keyboardContext.pasteboardHintStore.$hintCandidate
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self else { return }
+        guard !keyboardContext.enableEmbeddedInputMode else { return }
+        self.refreshCandidateBarVisibility()
+      }
+      .store(in: &subscriptions)
     // 3.2.30: 切到字母布局时清掉残留拼音行文字并重裁决候选栏显隐。
     keyboardContext.keyboardTypePublished
       .receive(on: DispatchQueue.main)
@@ -421,7 +436,7 @@ class KeyboardToolbarView: NibLessView {
   /// 英文联想在场时候选栏显示。
   private func refreshCandidateBarVisibility() {
     let userInputKey = rimeContext.userInputKey
-    let showCandidateBar = !userInputKey.isEmpty || predictionBarActive || englishSuggestionBarActive
+    let showCandidateBar = !userInputKey.isEmpty || predictionBarActive || englishSuggestionBarActive || pasteboardHintBarActive
     commonFunctionBar.isHidden = showCandidateBar
     candidateBarView.isHidden = !showCandidateBar
     updateDoubaoQuickSymbolBar()

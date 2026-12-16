@@ -259,6 +259,9 @@ public class KeyboardContext: ObservableObject {
   /// 中文布局下候选栏只读 rimeContext，本 store 恒为空、完全让位。
   public let englishSuggestionStore = EnglishSuggestionStore()
 
+  /// 3.2.37: 粘贴板提示状态（预测栏前四字符、点选上屏）。
+  public let pasteboardHintStore = PasteboardHintStore()
+
   /**
    Hamster 应用配置
    */

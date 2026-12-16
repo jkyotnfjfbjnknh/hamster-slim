@@ -26,6 +26,7 @@ enum DoubaoPages {
     case .dictionary: return DoubaoDictionaryViewController()
     case .privacyMode: return DoubaoPrivacyModeViewController()
     case .systemPermission: return DoubaoSystemPermissionViewController()
+    case .pasteboardHint: return DoubaoPasteboardHintViewController()
     case .debugOptions: return DoubaoDebugOptionsViewController()
     case .dictUpdate: return DoubaoDictUpdateViewController()
     default: return nil
@@ -491,6 +492,33 @@ final class DoubaoSystemPermissionViewController: DoubaoFormViewController {
       },
     ], spacingAfter: 10)
     addFootnote(settings.keyboardSectionFooter)
+  }
+}
+
+// MARK: - 粘贴板提示（3.2.37）
+
+final class DoubaoPasteboardHintViewController: DoubaoFormViewController {
+  override public func viewDidLoad() {
+    super.viewDidLoad()
+    title = "粘贴板提示"
+  }
+
+  override func buildContent() {
+    let settings = HamsterAppDependencyContainer.shared.settingsViewModel
+    addCard([
+      DoubaoNavigationRow(
+        title: "键盘弹出读粘贴板会触发系统确认框",
+        subtitle: "「从其他 App 粘贴」永远是 iOS 系统设置，App 不能替用户切换。改成「允许」后不再弹窗。",
+        showsChevron: false,
+        action: nil
+      ),
+    ], spacingAfter: 10)
+    addCard([
+      DoubaoNavigationRow(title: "打开系统设置", titleColor: DoubaoTheme.accent) {
+        settings.openSystemSettings()
+      },
+    ], spacingAfter: 10)
+    addFootnote("在系统设置里找到「从其他 App 粘贴」并改为「允许」。该选项在系统第一次询问后才会出现；若设置页里还没有这一项，请先复制一段文字、弹出键盘点一次「允许」，再回来设置。")
   }
 }
 

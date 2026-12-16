@@ -73,6 +73,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     hasDictationKey = keyboardContext.isDoubaoStyleEnabled
     viewWillSetupKeyboard()
     viewWillSyncWithContext()
+    refreshPasteboardHintOnAppear()
 
     // fix: 屏幕边缘按键触摸延迟
     // https://stackoverflow.com/questions/39813245/touchesbeganwithevent-is-delayed-at-left-edge-of-screen
@@ -91,6 +92,18 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     DispatchQueue.global(qos: .utility).async {
       FileManager.backupKeyboardUserDictionariesToAppGroup()
     }
+  }
+
+  /// 3.2.37: 键盘弹出时检查粘贴板：changeCount 变了且内容非空才在预测栏展示前四字。
+  /// 只读 changeCount 不触发粘贴横幅；未变不读内容。豆包分支不碰。
+  private func refreshPasteboardHintOnAppear() {
+    guard !keyboardContext.isDoubaoStyleEnabled else { return }
+    let pasteboard = UIPasteboard.general
+    keyboardContext.pasteboardHintStore.refreshForKeyboardAppearance(
+      changeCount: pasteboard.changeCount,
+      hasFullAccess: hasFullAccess,
+      readText: { pasteboard.string }
+    )
   }
 
   override open func viewDidAppear(_ animated: Bool) {
@@ -741,6 +754,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func deleteBackward() {
+    // 3.2.37: 开始打字/退格时粘贴板提示让位。
+    keyboardContext.pasteboardHintStore.dismissHint()
     // 3.2.19: 预测展示中退格——先撤预测（正被删的很可能就是预测所依据的上屏词）
     if !rimeContext.predictionCandidates.isEmpty {
       rimeContext.clearPredictions()
@@ -780,11 +795,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func deleteBackward(times: Int) {
+    keyboardContext.pasteboardHintStore.dismissHint()
     textDocumentProxy.deleteBackward(times: times)
     scheduleEnglishSuggestionsRefresh()
   }
 
   open func insertSymbol(_ symbol: Symbol) {
+    keyboardContext.pasteboardHintStore.dismissHint()
     // 检测是否需要顶字上屏
     if !rimeContext.userInputKey.isEmpty {
       // 内嵌模式需要先清空
@@ -855,6 +872,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func insertText(_ text: String) {
+    keyboardContext.pasteboardHintStore.dismissHint()
     if keyboardContext.keyboardType.isAlphabetic {
       textDocumentProxy.insertText(autoSpacePrefix(for: text) + text)
       scheduleEnglishSuggestionsRefresh()
@@ -947,6 +965,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func insertRimeKeyCode(_ keyCode: Int32) {
+    // 3.2.37: 空格/回车/制表等按键也是打字，粘贴板提示让位。
+    keyboardContext.pasteboardHintStore.dismissHint()
     // 豆包风格：组字中回车键显示「确定」，点按上屏拼音原文（如 wzry），不经 RIME 的回车绑定。九宫格不变。
     if keyCode == XK_Return, keyboardContext.isDoubaoStyleEnabled, keyboardContext.deviceType == .phone,
        !keyboardContext.keyboardType.isChineseNineGrid, !rimeContext.userInputKey.isEmpty {
@@ -1364,6 +1384,10 @@ private extension KeyboardInputViewController {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] inputText in
         guard let self = self else { return }
+        // 3.2.37: 中文开始组字（userInputKey 非空）时粘贴板提示让位。
+        if !inputText.isEmpty {
+          self.keyboardContext.pasteboardHintStore.dismissHint()
+        }
 
         // 获取与清空在一起，防止重复上屏
         var commitText = self.rimeContext.commitText

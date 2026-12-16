@@ -127,6 +127,7 @@ public class SettingsViewController: DoubaoFormViewController {
     addNavigationCards([
       nav("输入模式与信息保护", "离线模式，应用权限清单等", .privacyMode),
       nav("系统权限设置", nil, .systemPermission),
+      nav("粘贴板提示", "键盘弹出时提示新复制的内容", .pasteboardHint),
     ], spacingAfter: 35)
 
     addSectionTitle("更多", symbol: "ellipsis.circle")
