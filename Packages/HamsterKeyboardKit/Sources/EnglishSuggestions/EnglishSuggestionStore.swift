@@ -13,7 +13,7 @@
 //  旧词库包没有该文件时联想为空、不崩。词表 22,430 词、文本约 183 KB；
 //  解析后是两个并行 [String]（原形 + 小写形），内存量级约 2-3 MB，
 //  远低于键盘扩展上限。每次查询全表前缀扫描 + 命中集按（词长、字母序）
-//  排序取前 3，命中集通常只有几十个词，单次耗时在毫秒内。
+//  排序取前 maxCandidates（30）个，命中集通常只有几十个词，单次耗时在毫秒内。
 //
 
 import Combine
@@ -21,7 +21,12 @@ import Foundation
 import UIKit
 
 public final class EnglishSuggestionStore: ObservableObject {
-  /// 当前要展示的补全候选（最多 3 个），候选栏在字母布局下订阅它。
+  /// 单次补全最多返回/渲染的候选数（3.2.33：3 -> 30）。
+  /// 收起态候选栏横向滚动一排，展开态纵向滚动显示更多；有上限避免
+  /// 单字母前缀命中数千词时全量渲染拖垮键盘扩展内存。
+  public static let maxCandidates = 30
+
+  /// 当前要展示的补全候选（最多 maxCandidates 个），候选栏在字母布局下订阅它。
   @Published public private(set) var candidates: [CandidateSuggestion] = []
 
   /// 光标前正在输入的词（点选替换时按它的长度回删）。
@@ -106,7 +111,7 @@ public final class EnglishSuggestionStore: ObservableObject {
       if !candidates.isEmpty { candidates = [] }
       return
     }
-    let results = index.completions(forTypedWord: word, limit: 3)
+    let results = index.completions(forTypedWord: word, limit: Self.maxCandidates)
     candidates = results.enumerated().map { offset, text in
       CandidateSuggestion(index: offset, label: "", text: text, title: text)
     }
@@ -118,14 +123,16 @@ public final class EnglishSuggestionStore: ObservableObject {
     if !candidates.isEmpty { candidates = [] }
   }
 
-  /// 点选替换：删掉已打的部分词，换成所选词，不自动加空格。
+  /// 点选替换：删掉已打的部分词，换成所选词，并在词后补一个空格
+  /// （系统英文键盘行为）。空格后当前词结束，候选清空；下次输入再从
+  /// 新词开头算起。连续选词时每次只在所选词后补一个空格，不叠双空格。
   public func apply(_ candidate: CandidateSuggestion, to proxy: UITextDocumentProxy) {
     if !currentWord.isEmpty {
       proxy.deleteBackward(times: currentWord.count)
     }
-    proxy.insertText(candidate.text)
+    proxy.insertText(candidate.text + " ")
     suppressedWord = candidate.text
-    currentWord = candidate.text
+    currentWord = ""
     if !candidates.isEmpty { candidates = [] }
   }
 }

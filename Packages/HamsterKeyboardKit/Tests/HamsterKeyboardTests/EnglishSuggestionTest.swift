@@ -145,7 +145,7 @@ final class EnglishSuggestionTest: XCTestCase {
     XCTAssertTrue(store.candidates.isEmpty)
   }
 
-  func testStoreApplyReplacesPartialWordWithoutSpace() {
+  func testStoreApplyReplacesPartialWordWithSpace() {
     let store = EnglishSuggestionStore(index: makeIndex())
     let proxy = FakeTextDocumentProxy()
     proxy.text = "say hel"
@@ -153,14 +153,83 @@ final class EnglishSuggestionTest: XCTestCase {
     let candidate = store.candidates.first { $0.text == "hello" }
     XCTAssertNotNil(candidate)
     store.apply(candidate!, to: proxy)
-    // 部分词被整词替换，不自动加空格
-    XCTAssertEqual(proxy.text, "say hello")
+    // 3.2.33: 部分词被整词替换，并在词后自动补一个空格
+    XCTAssertEqual(proxy.text, "say hello ")
+    XCTAssertEqual(store.currentWord, "")
     XCTAssertTrue(store.candidates.isEmpty)
-    // 上屏后对同一个词不再弹联想（抑制），词被改动后恢复
+    // 空格后刷新：当前词已结束，候选保持清空
     store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
     XCTAssertTrue(store.candidates.isEmpty)
+    // 上屏后对同一个词不再弹联想（抑制），词被改动后恢复
     store.update(contextBeforeInput: "say hell", contextAfterInput: nil)
     XCTAssertEqual(store.candidates.map { $0.text }, ["hello"])
+  }
+
+  func testStoreApplySpaceCanBeDeletedBackToWordEnd() {
+    let store = EnglishSuggestionStore(index: makeIndex())
+    let proxy = FakeTextDocumentProxy()
+    proxy.text = "say hel"
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    let candidate = store.candidates.first { $0.text == "hello" }
+    XCTAssertNotNil(candidate)
+    store.apply(candidate!, to: proxy)
+    XCTAssertEqual(proxy.text, "say hello ")
+
+    // 退格删掉自动补的空格，回到所选词词尾；候选仍被抑制，不立刻重弹。
+    proxy.deleteBackward()
+    XCTAssertEqual(proxy.text, "say hello")
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    XCTAssertTrue(store.candidates.isEmpty)
+  }
+
+  func testStoreConsecutiveSelectionsDoNotDoubleSpace() {
+    let store = EnglishSuggestionStore(index: makeIndex())
+    let proxy = FakeTextDocumentProxy()
+    proxy.text = "hel"
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    let first = store.candidates.first { $0.text == "hello" }
+    XCTAssertNotNil(first)
+    store.apply(first!, to: proxy)
+    XCTAssertEqual(proxy.text, "hello ")
+
+    // 紧接着输入下一个词并选词：两次选词之间只有单个空格，不叠双空格。
+    proxy.insertText("wor")
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    let second = store.candidates.first { $0.text == "world" }
+    XCTAssertNotNil(second)
+    store.apply(second!, to: proxy)
+    XCTAssertEqual(proxy.text, "hello world ")
+    XCTAssertFalse(proxy.text.contains("  "))
+    XCTAssertTrue(store.candidates.isEmpty)
+  }
+
+  func testStoreRaisesCandidateCountBeyondThree() {
+    let words = [
+      "cab", "cafe", "cage", "cake", "call",
+      "calm", "came", "camp", "can", "cap",
+    ]
+    let index = EnglishCompletionIndex(words: words)
+    // 索引默认上限已放开，不再只回 3 个。
+    XCTAssertEqual(index.completions(forTypedWord: "ca").count, 10)
+    let store = EnglishSuggestionStore(index: index)
+    store.update(contextBeforeInput: "ca", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.count, 10)
+    XCTAssertEqual(
+      store.candidates.map { $0.text },
+      ["cab", "can", "cap", "cafe", "cage", "cake", "call", "calm", "came", "camp"])
+  }
+
+  func testStoreCapsRenderedCandidatesAtMax() {
+    let letters = Array("abcdefghijklmnopqrstuvwxyz")
+    let words = (0 ..< 45).map { offset in
+      "zz" + String(letters[offset % 26]) + String(letters[offset / 26])
+    }
+    let store = EnglishSuggestionStore(index: EnglishCompletionIndex(words: words))
+    store.update(contextBeforeInput: "zz", contextAfterInput: nil)
+    // 有上限地放开：最多 30 个，不全量渲染 45 个。
+    XCTAssertEqual(store.candidates.count, EnglishSuggestionStore.maxCandidates)
+    XCTAssertEqual(EnglishSuggestionStore.maxCandidates, 30)
+    XCTAssertLessThan(store.candidates.count, words.count)
   }
 
   func testStoreWithoutIndexStaysEmpty() {

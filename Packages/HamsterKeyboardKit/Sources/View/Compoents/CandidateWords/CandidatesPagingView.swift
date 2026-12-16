@@ -224,7 +224,7 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegate {
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
     if keyboardContext.keyboardType.isAlphabetic {
-      // 3.2.18: 英文联想点选 = 删掉已打的部分词、换成所选词（不加空格）。
+      // 3.2.18/3.2.33: 英文联想点选 = 删掉已打的部分词、换成所选词，并在词后补一个空格。
       guard let item = diffableDataSource.itemIdentifier(for: indexPath) else { return }
       keyboardContext.englishSuggestionStore.apply(item, to: keyboardContext.textDocumentProxy)
       return

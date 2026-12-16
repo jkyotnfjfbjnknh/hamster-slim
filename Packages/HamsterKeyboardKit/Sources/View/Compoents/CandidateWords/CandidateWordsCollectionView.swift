@@ -249,7 +249,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
     if usesEnglishSuggestions {
-      // 3.2.18: 英文联想点选 = 删掉已打的部分词、换成所选词（不加空格）。
+      // 3.2.18/3.2.33: 英文联想点选 = 删掉已打的部分词、换成所选词，并在词后补一个空格。
       let candidates = keyboardContext.englishSuggestionStore.candidates
       guard indexPath.item < candidates.count else { return }
       keyboardContext.englishSuggestionStore.apply(candidates[indexPath.item], to: keyboardContext.textDocumentProxy)

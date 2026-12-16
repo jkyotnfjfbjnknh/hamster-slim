@@ -108,8 +108,9 @@ public final class EnglishCompletionIndex {
   }
 
   /// 给已输入的词找补全：不含与输入完全相同的词（已打完的不再建议），
-  /// 按词长升序、同长按字母序，最多取 limit 个，并按输入的大小写形态变换。
-  public func completions(forTypedWord typed: String, limit: Int = 3) -> [String] {
+  /// 按词长升序、同长按字母序，最多取 limit 个（默认 30，3.2.33 前是 3），
+  /// 并按输入的大小写形态变换。
+  public func completions(forTypedWord typed: String, limit: Int = 30) -> [String] {
     guard limit > 0 else { return [] }
     let prefix = typed.lowercased()
     guard !prefix.isEmpty else { return [] }
