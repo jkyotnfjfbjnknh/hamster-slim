@@ -160,9 +160,14 @@ class CandidatesPagingCollectionView: UICollectionView {
     // 3.2.18: 英文联想候选变化时刷新（仅字母布局下生效）。
     keyboardContext.englishSuggestionStore.$candidates
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
+      .sink { [weak self] candidates in
         guard let self = self, keyboardContext.keyboardType.isAlphabetic else { return }
         self.applyEnglishSnapshot()
+        // 3.2.32: 同横向候选视图：英文候选清空时收回展开态，避免键盘区空着。
+        if candidates.isEmpty, self.candidatesViewState != .collapse {
+          self.candidatesViewState = .collapse
+          self.keyboardContext.candidatesViewState = .collapse
+        }
       }
       .store(in: &subscriptions)
 

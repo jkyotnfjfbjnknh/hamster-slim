@@ -164,9 +164,18 @@ public class CandidateWordsCollectionView: UICollectionView {
     // 3.2.18: 英文联想候选变化时刷新（仅字母布局下数据源读它）。
     keyboardContext.englishSuggestionStore.$candidates
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
+      .sink { [weak self] candidates in
         guard let self = self, self.usesEnglishSuggestions else { return }
         self.reloadData()
+        // 3.2.32: 字母布局的候选不走 RIME，收不到上面 rimeContext.$suggestions
+        // 的空列表回调。展开候选区后点选英文候选（store.apply 清空候选）时
+        // 状态卡在 expand：键盘视图被 RootView 移除、工具栏撑满，只剩收起
+        // 键盘按钮停在中间。候选清空时与九宫格同口径收回收起态并恢复键盘。
+        if candidates.isEmpty, self.candidatesViewState != .collapse {
+          self.candidatesViewState = .collapse
+          self.keyboardContext.candidatesViewState = .collapse
+          self.changeLayout(.collapse)
+        }
       }
       .store(in: &subscriptions)
 

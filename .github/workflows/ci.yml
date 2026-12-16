@@ -384,6 +384,7 @@ jobs:
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testNineGridHasNoSwipeUpActions' \
             '-only-testing:HamsterKeyboardKitTests/EnglishSuggestionTest' \
             '-only-testing:HamsterKeyboardKitTests/NineGridGlobeKeyTest' \
+            '-only-testing:HamsterKeyboardKitTests/EnglishCandidateBarLayoutTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify keyboard-path test actually ran and passed
@@ -397,9 +398,9 @@ jobs:
               summary = json.load(f)
           # The keyboard-path test must have run and passed; a skipped run
           # (env var lost) must fail the build, not pass silently.
-          # 1 keyboard-path + 1 nine-grid swipe + 14 English-suggestion
-          # unit tests (3.2.18) = 16 cases.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 16:
+          # 1 keyboard-path + 1 nine-grid swipe + 19 English-suggestion
+          # + 4 nine-grid globe + 2 English candidate-bar layout (3.2.32) = 27 cases.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 27:
               sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
           print('Verified keyboard-path English test passed')
           PY

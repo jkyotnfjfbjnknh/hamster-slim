@@ -5,6 +5,7 @@
 //  Created by morse on 2023/8/19.
 //
 
+import Combine
 import HamsterKit
 import HamsterUIKit
 import UIKit
@@ -30,6 +31,8 @@ public class CandidateBarView: NibLessView {
   private var keyboardContext: KeyboardContext
   private var rimeContext: RimeContext
   private var userInterfaceStyle: UIUserInterfaceStyle
+  private var activeLayoutConstraints: [NSLayoutConstraint] = []
+  private var subscriptions = Set<AnyCancellable>()
 
   /// 拼音行左边距。系统键盘的拼音行左边距未核实，12pt 是初值，
   /// 待真机对比后按实测值再调（只改这一处）。
@@ -279,6 +282,22 @@ public class CandidateBarView: NibLessView {
     super.init(frame: .zero)
 
     setupContentView()
+    combine()
+  }
+
+  private func combine() {
+    // 3.2.32: 候选栏约束按创建时的 keyboardType 算好后再没变过。先中文九宫格
+    // 建栏、再切字母布局时，约束仍是九宫格的（拼音行 15 + 留空 10），而字母
+    // 候选 cell 已按满高算，候选词被顶到栏底压到第一排字母键。切换时重算约束。
+    keyboardContext.keyboardTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self else { return }
+        self.activateViewConstraints()
+        self.setNeedsLayout()
+        self.layoutIfNeeded()
+      }
+      .store(in: &subscriptions)
   }
 
   func setupContentView() {
@@ -309,16 +328,23 @@ public class CandidateBarView: NibLessView {
 
   /// 激活视图约束
   override public func activateViewConstraints() {
+    // 3.2.32: 切布局时重算，先撤掉上一组约束及条件视图，避免残留/重复。
+    NSLayoutConstraint.deactivate(activeLayoutConstraints)
+    activeLayoutConstraints.removeAll()
+    if phoneticBottomGap.superview != nil { phoneticBottomGap.removeFromSuperview() }
+    if liquidGlassDivider.superview != nil { liquidGlassDivider.removeFromSuperview() }
+
     let buttonInsets = layoutConfig.buttonInsets
     let codingAreaHeight: CGFloat = keyboardContext.keyboardType.isAlphabetic ? 0 : keyboardContext.heightOfCodingArea
     let controlStateHeight: CGFloat = keyboardContext.heightOfToolbar - (keyboardContext.enableEmbeddedInputMode ? 0 : codingAreaHeight)
       - (usesLiquidGlassDividerLayout && !usesDoubaoLayout ? Self.liquidGlassDividerGap : 0)
     let candidatesView = keyboardContext.swipePaging ? candidatesArea : candidatesPagingArea
+    var constraints: [NSLayoutConstraint] = []
 
     /// 内嵌模式
     if keyboardContext.enableEmbeddedInputMode {
       if keyboardContext.swipePaging {
-        NSLayoutConstraint.activate([
+        constraints.append(contentsOf: [
           candidatesView.topAnchor.constraint(equalTo: topAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
@@ -330,7 +356,7 @@ public class CandidateBarView: NibLessView {
           controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
         ] + clearInputButtonConstraints(top: topAnchor, height: controlStateHeight))
       } else {
-        NSLayoutConstraint.activate([
+        constraints.append(contentsOf: [
           candidatesView.topAnchor.constraint(equalTo: topAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
@@ -357,7 +383,7 @@ public class CandidateBarView: NibLessView {
       doubaoSeparatorHeight = separatorHeight
       doubaoChevronCenterX = chevronCenterX
       doubaoChevronCenterY = chevronCenterY
-      NSLayoutConstraint.activate([
+      constraints.append(contentsOf: [
         preeditLeading,
         preeditBaseline,
         phoneticLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
@@ -384,7 +410,7 @@ public class CandidateBarView: NibLessView {
         if usesLiquidGlassDividerLayout {
           addSubview(phoneticBottomGap)
           addSubview(liquidGlassDivider)
-          NSLayoutConstraint.activate([
+          constraints.append(contentsOf: [
             phoneticBottomGap.leadingAnchor.constraint(equalTo: leadingAnchor),
             phoneticBottomGap.trailingAnchor.constraint(equalTo: trailingAnchor),
             phoneticBottomGap.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
@@ -398,7 +424,7 @@ public class CandidateBarView: NibLessView {
         }
         let candidatesTopAnchor: NSLayoutYAxisAnchor =
           usesLiquidGlassDividerLayout ? phoneticBottomGap.bottomAnchor : phoneticLabel.bottomAnchor
-        NSLayoutConstraint.activate([
+        constraints.append(contentsOf: [
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.phoneticLeadingMargin),
           phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
@@ -415,7 +441,7 @@ public class CandidateBarView: NibLessView {
           controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
         ] + clearInputButtonConstraints(top: candidatesTopAnchor, height: controlStateHeight))
       } else {
-        NSLayoutConstraint.activate([
+        constraints.append(contentsOf: [
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.phoneticLeadingMargin),
           phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
@@ -428,6 +454,8 @@ public class CandidateBarView: NibLessView {
         ])
       }
     }
+    activeLayoutConstraints = constraints
+    NSLayoutConstraint.activate(constraints)
   }
 
   override public func setupAppearance() {
