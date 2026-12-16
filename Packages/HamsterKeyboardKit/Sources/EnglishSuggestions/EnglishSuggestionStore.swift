@@ -13,6 +13,7 @@
 //  预测词点选同样自动补空格，并立即按所点词链式给出下一轮预测；
 //  继续打字或退格回到词中时自动切回补全联想。旧词库包缺二元组表时
 //  预测为空、不崩，补全联想不受影响。
+//  3.2.36: 前文删空时全部清空；前词未打全时按词头前缀回退预测。
 //
 //  索引懒加载：扩展启动不预载，首次切到英文布局（warmUp）或首次
 //  英文输入（update）时才从外挂词库包的 build/ 建索引。
@@ -138,6 +139,12 @@ public final class EnglishSuggestionStore: ObservableObject {
   /// 没有正在输入的词时按空格后/句首出下一个词预测。
   public func update(contextBeforeInput: String?, contextAfterInput: String?) {
     if let first = contextAfterInput?.first, first.isASCIILetter {
+      clear()
+      return
+    }
+    // 3.2.36: 退格删到空（前文为 nil 或空串）时全部清空，不出句首预测。
+    let beforeInput: String = contextBeforeInput ?? ""
+    if beforeInput.isEmpty {
       clear()
       return
     }

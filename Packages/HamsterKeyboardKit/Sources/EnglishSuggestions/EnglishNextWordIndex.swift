@@ -8,6 +8,7 @@
 //  公版英文书统计生成。格式：每行 `词头\t下文1,下文2,...`，词头/下文
 //  均为小写，下文按词频降序；`<s>` 词头表示句首候选。
 //  旧词库包没有该文件时索引为空、预测为空、不崩，补全联想不受影响。
+//  3.2.36: 前词精确词头缺失时按词头前缀回退（直上屏空格时词可能还没打全）。
 //
 
 import Foundation
@@ -33,6 +34,8 @@ public final class EnglishNextWordIndex {
   public static let sentenceStartKey = "<s>"
 
   private let table: [String: [String]]
+  /// 词头按字母序排好，供前缀回退时按确定顺序合并（3.2.36）。
+  private let sortedHeads: [String]
 
   public init(table: [String: [String]]) {
     var normalized: [String: [String]] = [:]
@@ -47,6 +50,7 @@ public final class EnglishNextWordIndex {
       if !cleaned.isEmpty { normalized[lowerKey] = cleaned }
     }
     self.table = normalized
+    self.sortedHeads = normalized.keys.sorted()
   }
 
   /// 解析词库包里的 english_bigrams.tsv 文本；`#` 开头与无制表符的行忽略。
@@ -83,8 +87,22 @@ public final class EnglishNextWordIndex {
     } else {
       key = Self.sentenceStartKey
     }
-    guard let words = table[key] else { return [] }
-    return Array(words.prefix(limit))
+    if let words = table[key] {
+      return Array(words.prefix(limit))
+    }
+    // 3.2.36: 前词没有精确词头时（如直上屏空格时只打了 "hel"，词头是 "hello"），
+    // 按词头前缀回退，合并所有以该前缀开头的词条下文（词头字母序、去重）。
+    var merged: [String] = []
+    for head in sortedHeads where head.hasPrefix(key) {
+      guard let words = table[head] else { continue }
+      for word in words {
+        if merged.contains(word) { continue }
+        merged.append(word)
+        if merged.count >= limit { break }
+      }
+      if merged.count >= limit { break }
+    }
+    return merged
   }
 
   // MARK: - 触发上下文
