@@ -306,6 +306,16 @@ if [ "$DICT_PROFILE" = "full" ] && [ -n "$DEPLOYER" ]; then
     || die "english wordlist generation failed"
   [ -s "$WORK/shared/build/english_words.txt" ] || die "english_words.txt missing in build/"
   echo "english completion wordlist generated into build/ (full profile)"
+  # English next-word bigram table (3.2.35): same external-pack channel.
+  # The asset is generated offline by build-english-bigrams.py from pinned
+  # public-domain Project Gutenberg texts; old packs without this file keep
+  # working with empty next-word predictions and unaffected completions.
+  cp "$ROOT/ci_scripts/assets/english_bigrams.tsv" \
+    "$WORK/shared/build/english_bigrams.tsv" \
+    || die "english_bigrams.tsv asset copy failed"
+  [ -s "$WORK/shared/build/english_bigrams.tsv" ] \
+    || die "english_bigrams.tsv missing in build/"
+  echo "english next-word bigram table copied into build/ (full profile)"
 fi
 # Core profile, part 2 (after deployment): the compiled core table is
 # already in shared/build, so the base dictionary SOURCE (16.6 MB of
@@ -401,6 +411,8 @@ with zipfile.ZipFile(shared) as z:
                 raise SystemExit(f'full profile missing dict source {kept}')
         if mode != 'source-only' and 'build/english_words.txt' not in names:
             raise SystemExit('full profile missing build/english_words.txt (English completion wordlist)')
+        if mode != 'source-only' and 'build/english_bigrams.tsv' not in names:
+            raise SystemExit('full profile missing build/english_bigrams.tsv (English next-word bigrams)')
 if profile == 'none':
     with zipfile.ZipFile(ice) as z:
         bad = [n for n in z.namelist() if n.endswith('.dict.yaml') or n.endswith('.bin')

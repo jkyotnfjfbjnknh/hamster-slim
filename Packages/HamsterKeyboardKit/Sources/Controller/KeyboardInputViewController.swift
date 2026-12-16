@@ -100,12 +100,15 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     refreshDoubaoReturnKeySoon()
     // 3.2.22: 键盘刚弹出时按光标前文播种九键下文预测（无前文则无预测）
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
+    // 3.2.35: 英文布局同样按光标前文播种补全/下一个词预测（句首/空格后）。
+    refreshEnglishSuggestions()
     // 3.2.24: 弹出瞬间前文代理可能还没绑好、方案也可能没切完，稍后再
     // 补播一次（真机实测：即时播种赶不上，移动光标才有）。补播只在
     // 仍未组字时生效，已开始打字不打扰。
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
       guard let self = self else { return }
       self.rimeContext.seedPredictionsFromDocumentContext(self.textDocumentProxy.documentContextBeforeInput)
+      self.refreshEnglishSuggestions()
     }
 //    viewWillHandleDictationResult()
     #if DEBUG
@@ -1343,6 +1346,8 @@ private extension KeyboardInputViewController {
     // 扩展启动不预载），切走时清空、完全让位给中文候选流。
     if type.isAlphabetic {
       keyboardContext.englishSuggestionStore.warmUp()
+      // 3.2.35: 切入字母布局时按当前光标前文立即刷新（句首/空格后出预测）。
+      refreshEnglishSuggestions()
     } else {
       keyboardContext.englishSuggestionStore.clear()
     }
