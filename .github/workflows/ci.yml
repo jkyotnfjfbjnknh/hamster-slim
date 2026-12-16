@@ -403,8 +403,8 @@ jobs:
           # 1 keyboard-path + 1 nine-grid swipe + 23 English-suggestion
           # + 15 English next-word (3.2.35) + 4 nine-grid globe
           # + 2 English candidate-bar layout (3.2.33)
-          # + 13 pasteboard hint (3.2.37) = 59 cases.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 59:
+          # + 14 pasteboard hint (3.2.37/3.2.38) = 60 cases.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 60:
               sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
           print('Verified keyboard-path English test passed')
           PY

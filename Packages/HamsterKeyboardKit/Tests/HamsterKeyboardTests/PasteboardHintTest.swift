@@ -2,9 +2,11 @@
 //  PasteboardHintTest.swift
 //
 //  3.2.37: 粘贴板提示（预测栏展示前四字、点选上屏、只在新复制时提示）单元测试。
+//  3.2.38: 读不到文本/空内容不记 changeCount，下次弹出重试展示；成功展示后才记。
 //  覆盖：前四字符截取（中文/英文/数字/不足四字/正好四字/含换行）、
 //  changeCount 首次安装不展示、未变不读不展示、变了展示、展示后同计数不再展示、
-//  无完全访问静默不展示、空内容不展示、重新复制再提示、点选全文上屏、打字让位。
+//  无完全访问静默不展示、空内容不展示、读不到文本重试展示、重新复制再提示、
+//  点选全文上屏、打字让位。
 //
 
 import Foundation
@@ -145,10 +147,47 @@ final class PasteboardHintTest: XCTestCase {
     let (defaults, _) = makeDefaults()
     defaults.set(10, forKey: PasteboardHintStore.lastChangeCountKey)
     let store = PasteboardHintStore(defaults: defaults)
-    XCTAssertFalse(store.refreshForKeyboardAppearance(changeCount: 11, hasFullAccess: true) { "" })
-    XCTAssertFalse(store.refreshForKeyboardAppearance(changeCount: 12, hasFullAccess: true) { nil })
+    let emptyShown: Bool = store.refreshForKeyboardAppearance(changeCount: 11, hasFullAccess: true) { "" }
+    XCTAssertFalse(emptyShown)
+    let nilShown: Bool = store.refreshForKeyboardAppearance(changeCount: 12, hasFullAccess: true) { nil }
+    XCTAssertFalse(nilShown)
     XCTAssertNil(store.hintCandidate)
     XCTAssertNil(store.fullText)
+    // 内容为空/读不到文本时都不记 changeCount。
+    let storedCount: Int? = defaults.object(forKey: PasteboardHintStore.lastChangeCountKey) as? Int
+    XCTAssertEqual(storedCount, 10)
+  }
+
+  func testUnreadableTextDoesNotRecordCountAndRetriesNextAppearance() {
+    let (defaults, _) = makeDefaults()
+    defaults.set(10, forKey: PasteboardHintStore.lastChangeCountKey)
+    let store = PasteboardHintStore(defaults: defaults)
+
+    // 第一次弹出：读取被系统确认框打断/用户拒绝，读不到文本。
+    let readNil: () -> String? = { return nil }
+    let firstShown: Bool = store.refreshForKeyboardAppearance(
+      changeCount: 11,
+      hasFullAccess: true,
+      readText: readNil
+    )
+    XCTAssertFalse(firstShown)
+    XCTAssertNil(store.hintCandidate)
+    XCTAssertNil(store.fullText)
+    let countAfterFailure: Int? = defaults.object(forKey: PasteboardHintStore.lastChangeCountKey) as? Int
+    XCTAssertEqual(countAfterFailure, 10, "读不到文本时不应记 changeCount")
+
+    // 下次键盘弹出：同一 changeCount 重试读取，成功读到文本才展示并记计数。
+    let readText: () -> String? = { return "重试成功" }
+    let retryShown: Bool = store.refreshForKeyboardAppearance(
+      changeCount: 11,
+      hasFullAccess: true,
+      readText: readText
+    )
+    XCTAssertTrue(retryShown)
+    XCTAssertEqual(store.hintCandidate?.title, "重试成功")
+    XCTAssertEqual(store.fullText, "重试成功")
+    let countAfterShow: Int? = defaults.object(forKey: PasteboardHintStore.lastChangeCountKey) as? Int
+    XCTAssertEqual(countAfterShow, 11, "成功展示后才记 changeCount")
   }
 
   // MARK: - 点选上屏与让位

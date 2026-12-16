@@ -7,6 +7,8 @@
 //    变了且内容非空才展示前四字符（超过四字符加 "..."）。
 //  - 只把上次已提示过的 changeCount 存进 App Group UserDefaults（只存计数，
 //    绝不持久化粘贴板内容）；首次安装/无记录时把当前 changeCount 记为已提示、不展示。
+//  - 3.2.38: 只有成功读到文本并真正展示后才记 changeCount；被系统确认框打断、
+//    用户拒绝或内容为空时不记，下次键盘弹出会重试展示。
 //  - 点选粘贴项把全文上屏，随后该项消失；用户开始打字时让位。
 //  - 不联网、不记录粘贴板内容；无完全访问权限时静默不展示。
 //
@@ -70,11 +72,10 @@ public final class PasteboardHintStore: ObservableObject {
     // 无完全访问权限读不到粘贴板：静默不展示，不弹窗、不崩。
     guard hasFullAccess else { return false }
 
-    let text = readText() ?? ""
-    // 这次复制已处理：记下 changeCount（只存计数，绝不存内容）。
-    defaults.set(changeCount, forKey: Self.lastChangeCountKey)
-
-    guard let preview = Self.previewText(from: text) else { return false }
+    // 读不到文本（被系统确认框打断、用户拒绝）或内容为空：不记 changeCount，
+    // 下次键盘弹出时同一计数会重试展示。
+    guard let text = readText(),
+          let preview = Self.previewText(from: text) else { return false }
 
     fullText = text
     hintCandidate = CandidateSuggestion(
@@ -84,6 +85,8 @@ public final class PasteboardHintStore: ObservableObject {
       title: preview,
       isPasteboardHint: true
     )
+    // 成功读到文本并真正展示后，才记下 changeCount（只存计数，绝不存内容）。
+    defaults.set(changeCount, forKey: Self.lastChangeCountKey)
     return true
   }
 
