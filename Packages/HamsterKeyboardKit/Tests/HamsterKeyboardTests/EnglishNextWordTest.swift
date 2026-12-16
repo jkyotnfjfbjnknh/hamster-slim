@@ -177,6 +177,11 @@ final class EnglishNextWordTest: XCTestCase {
   func testTypingLetterSwitchesPredictionToCompletion() {
     let completion = EnglishCompletionIndex(words: ["hello", "help", "work", "world"])
     let store = EnglishSuggestionStore(index: completion, nextWordIndex: sampleBigrams)
+    // 3.2.39: 输入框里已有的 "hello " 是播种上下文，不是本次上屏；真实键盘在弹出/
+    // 光标移动时会先 primeLearningContext 记下基线。不播种的话首行 update 会把
+    // 旧词 hello 记进学习表，随后 "hel" 的补全就按学习频次把 hello 排到 help 前面
+    // （这是学习功能的预期行为，不是未学词排序变了）。
+    store.primeLearningContext("hello ")
     store.update(contextBeforeInput: "hello ", contextAfterInput: nil)
     XCTAssertTrue(store.isPredictingNextWord)
     XCTAssertEqual(store.candidates.map { $0.text }, ["world", "there"])
