@@ -384,9 +384,11 @@ jobs:
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testNineGridHasNoSwipeUpActions' \
             '-only-testing:HamsterKeyboardKitTests/EnglishSuggestionTest' \
             '-only-testing:HamsterKeyboardKitTests/EnglishNextWordTest' \
+            '-only-testing:HamsterKeyboardKitTests/EnglishLearningTest' \
             '-only-testing:HamsterKeyboardKitTests/NineGridGlobeKeyTest' \
             '-only-testing:HamsterKeyboardKitTests/EnglishCandidateBarLayoutTest' \
             '-only-testing:HamsterKeyboardKitTests/PasteboardHintTest' \
+            '-only-testing:HamsterKeyboardKitTests/KeyboardLayoutPersistenceTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify keyboard-path test actually ran and passed
@@ -403,8 +405,10 @@ jobs:
           # 1 keyboard-path + 1 nine-grid swipe + 23 English-suggestion
           # + 15 English next-word (3.2.35) + 4 nine-grid globe
           # + 2 English candidate-bar layout (3.2.33)
-          # + 14 pasteboard hint (3.2.37/3.2.38) = 60 cases.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 60:
+          # + 14 pasteboard hint (3.2.37/3.2.38)
+          # + 13 English learning (3.2.39)
+          # + 8 keyboard layout persistence (3.2.39) = 81 cases.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 81:
               sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
           print('Verified keyboard-path English test passed')
           PY

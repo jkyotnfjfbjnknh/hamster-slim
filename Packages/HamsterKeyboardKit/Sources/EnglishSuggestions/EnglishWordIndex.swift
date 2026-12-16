@@ -108,11 +108,15 @@ public final class EnglishCompletionIndex {
   }
 
   /// 给已输入的词找补全：不含与输入完全相同的词（已打完的不再建议），
-  /// 按词长升序、同长按字母序，最多取 limit 个（默认 30，3.2.33 前是 3），
-  /// 并按输入的大小写形态变换。
-  public func completions(forTypedWord typed: String, limit: Int = 30) -> [String] {
+  /// 3.2.39: 学过的词按学习频次降序排最前，其余维持词长升序、同长按字母序，
+  /// 最多取 limit 个（默认 30，3.2.33 前是 3），并按输入的大小写形态变换。
+  public func completions(
+    forTypedWord typed: String,
+    limit: Int = 30,
+    learnedWordCounts: [String: Int] = [:]
+  ) -> [String] {
     guard limit > 0 else { return [] }
-    let prefix = typed.lowercased()
+    let prefix: String = typed.lowercased()
     guard !prefix.isEmpty else { return [] }
     var matches: [(word: String, lower: String)] = []
     for (index, lower) in lowercasedWords.enumerated() {
@@ -120,11 +124,18 @@ public final class EnglishCompletionIndex {
         matches.append((words[index], lower))
       }
     }
-    matches.sort {
-      if $0.lower.count != $1.lower.count { return $0.lower.count < $1.lower.count }
-      return $0.lower < $1.lower
+    matches.sort { lhs, rhs in
+      let lhsLearned: Int = learnedWordCounts[lhs.lower] ?? 0
+      let rhsLearned: Int = learnedWordCounts[rhs.lower] ?? 0
+      if lhsLearned != rhsLearned {
+        return lhsLearned > rhsLearned
+      }
+      if lhs.lower.count != rhs.lower.count {
+        return lhs.lower.count < rhs.lower.count
+      }
+      return lhs.lower < rhs.lower
     }
-    let pattern = EnglishCasePattern(word: typed)
+    let pattern: EnglishCasePattern = EnglishCasePattern(word: typed)
     return matches.prefix(limit).map { pattern.apply(to: $0.word) }
   }
 }

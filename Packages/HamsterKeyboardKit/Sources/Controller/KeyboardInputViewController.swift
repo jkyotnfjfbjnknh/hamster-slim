@@ -66,6 +66,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 每次弹出前同步重读组配置：文件没变就跳过（reload 里按 mtime 判断，约 28ms 省掉），
     // 只有变了才重读，液态玻璃开关等偏好以这次为准；setupRIME 里的异步重读不变（引擎启动那条路还用它）。
     keyboardContext.reloadHamsterConfiguration()
+    // 3.2.39: 弹出时恢复上次缩回时记住的布局（首次安装无记录则保持默认中文九宫格）。
+    // 放在建视图之前；若旧视图还在，keyboardTypePublished 也会触发候选栏重算约束。
+    keyboardContext.restoreLastKeyboardTypeIfNeeded()
     // 触感：键盘出现时就按最新配置预热生成器，第一下按键不拖沓
     Self.configureKeyTapHaptics(keyboardContext.hamsterConfiguration)
     // 豆包风格自带「点击说话」：告诉系统本键盘有自己的语音键，Face ID 机型上系统就不在地球键右边再放听写麦克风
@@ -87,6 +90,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 3.2.39: 键盘消失时记住当前布局，下次弹出恢复（豆包分支不碰）。
+    keyboardContext.saveLastKeyboardTypeIfNeeded()
     // 3.2.7：键盘收起时把学到的词备份到组里（需要完全访问；内容没变不拷），
     // 重签后键盘扩展换了沙盒也能恢复。引擎此时空闲，LevelDB 文件是一致的。
     DispatchQueue.global(qos: .utility).async {
@@ -114,6 +119,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 3.2.22: 键盘刚弹出时按光标前文播种九键下文预测（无前文则无预测）
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
     // 3.2.35: 英文布局同样按光标前文播种补全/下一个词预测（句首/空格后）。
+    // 3.2.39: 播种前先记下已有前文签名，不把输入框里原有的旧词当成本次上屏学习。
+    keyboardContext.englishSuggestionStore.primeLearningContext(textDocumentProxy.documentContextBeforeInput)
     refreshEnglishSuggestions()
     // 3.2.24: 弹出瞬间前文代理可能还没绑好、方案也可能没切完，稍后再
     // 补播一次（真机实测：即时播种赶不上，移动光标才有）。补播只在
@@ -656,6 +663,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     resetAutocomplete()
     // 3.2.18: 光标移动后英文联想清空（下一次文本变化时按新位置重算）。
     keyboardContext.englishSuggestionStore.clear()
+    // 3.2.39: 光标移动后的前文只作基线，不触发学习。
+    keyboardContext.englishSuggestionStore.primeLearningContext(textDocumentProxy.documentContextBeforeInput)
     refreshDoubaoReturnKeySoon()
     // 3.2.22: 光标落到新位置后，按新位置的前文重播种九键下文预测
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
@@ -874,6 +883,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   open func insertText(_ text: String) {
     keyboardContext.pasteboardHintStore.dismissHint()
     if keyboardContext.keyboardType.isAlphabetic {
+      learnEnglishWordIfWhitespace(text)
       textDocumentProxy.insertText(autoSpacePrefix(for: text) + text)
       scheduleEnglishSuggestionsRefresh()
       return
@@ -1366,6 +1376,8 @@ private extension KeyboardInputViewController {
     // 扩展启动不预载），切走时清空、完全让位给中文候选流。
     if type.isAlphabetic {
       keyboardContext.englishSuggestionStore.warmUp()
+      // 3.2.39: 切布局/弹出时的现有前文只作基线，不触发学习。
+      keyboardContext.englishSuggestionStore.primeLearningContext(textDocumentProxy.documentContextBeforeInput)
       // 3.2.35: 切入字母布局时按当前光标前文立即刷新（句首/空格后出预测）。
       refreshEnglishSuggestions()
     } else {
@@ -1483,8 +1495,17 @@ private extension KeyboardInputViewController {
     }
   }
 
+  /// 3.2.39: 字母布局直打完整词后按空格/换行上屏前记词与相邻词对。
+  private func learnEnglishWordIfWhitespace(_ text: String) {
+    guard keyboardContext.keyboardType.isAlphabetic, !text.isEmpty else { return }
+    guard text.allSatisfy({ $0.isWhitespace }) else { return }
+    keyboardContext.englishSuggestionStore.learnCommittedWord(
+      inContextBeforeInput: textDocumentProxy.documentContextBeforeInput)
+  }
+
   /// 上屏补丁：增加了成对符号/光标回退/返回主键盘的支持
   func insertTextPatch(_ insertText: String) {
+    learnEnglishWordIfWhitespace(insertText)
     // 替换为成对符号
     let text = keyboardContext.getPairSymbols(insertText)
 
