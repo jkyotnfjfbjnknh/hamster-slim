@@ -1365,6 +1365,12 @@ private extension KeyboardInputViewController {
     var changed = false
     if type.isChineseNineGrid {
       changed = rimeContext.syncT9Schema(nineGrid: true)
+      // 3.2.41: 方案切好后立即按光标前文补播种一次（此前弹出瞬间播种常因
+      // Rime 异步启动、t9 方案未就绪被挡掉，中文只能等 0.4 秒定时补播）。
+      // 豆包分支不碰；幂等与组字保护在 seedPredictionsFromDocumentContext 内。
+      if !keyboardContext.isDoubaoStyleEnabled, rimeContext.t9SchemaActive {
+        rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
+      }
     } else if type.isChinesePrimaryKeyboard || type.isCustom {
       changed = rimeContext.syncT9Schema(nineGrid: false)
     }

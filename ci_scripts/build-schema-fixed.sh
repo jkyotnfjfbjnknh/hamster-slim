@@ -295,7 +295,11 @@ if [ "$DICT_PROFILE" = "full" ] && [ -n "$DEPLOYER" ]; then
   cp "$ROOT/ci_scripts/assets/nextword.tsv" "$WORK/shared/build/nextword.tsv" \
     || die "nextword.tsv asset copy failed"
   [ -s "$WORK/shared/build/nextword.tsv" ] || die "nextword.tsv missing in build/"
-  echo "nextword corpus table copied into build/ (full profile)"
+  # 3.2.41: Pi 版中文预测词库（新版），运行时优先读它；旧表同包保留作备用。
+  cp "$ROOT/ci_scripts/assets/nextword_pi.tsv" "$WORK/shared/build/nextword_pi.tsv" \
+    || die "nextword_pi.tsv asset copy failed"
+  [ -s "$WORK/shared/build/nextword_pi.tsv" ] || die "nextword_pi.tsv missing in build/"
+  echo "nextword corpus tables copied into build/ (full profile: pi + legacy)"
   # English completion wordlist (3.2.30): brick build ships zero bundled
   # lexicon; the external dict pack carries build/english_words.txt (same
   # channel as nextword.tsv). Generated from the already-extracted pinned

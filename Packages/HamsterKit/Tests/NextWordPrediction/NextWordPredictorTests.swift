@@ -152,4 +152,72 @@ final class NextWordPredictorTests: XCTestCase {
     ])
     XCTAssertEqual(p.predictions(after: "我").first, "想")
   }
+
+  // MARK: - 3.2.41 新表优先、旧表回退
+
+  private func makeTableDir() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("nextword-pi-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+    return dir
+  }
+
+  func testPiTablePreferredOverOldTable() throws {
+    let dir = try makeTableDir()
+    let pi = dir.appendingPathComponent("nextword_pi.tsv")
+    let old = dir.appendingPathComponent("nextword.tsv")
+    try "我\t想,要\n".write(to: pi, atomically: true, encoding: .utf8)
+    try "我\t需要\n".write(to: old, atomically: true, encoding: .utf8)
+    let table = NextWordFileTable(candidateURLs: [pi, old])
+    table.reloadIfNeeded()
+    XCTAssertEqual(table.nextWords(after: "我"), ["想", "要"])
+    XCTAssertEqual(table.headCount, 1)
+  }
+
+  func testPiTableMissingFallsBackToOldTable() throws {
+    let dir = try makeTableDir()
+    let pi = dir.appendingPathComponent("nextword_pi.tsv")
+    let old = dir.appendingPathComponent("nextword.tsv")
+    try "我\t需要\n".write(to: old, atomically: true, encoding: .utf8)
+    let table = NextWordFileTable(candidateURLs: [pi, old])
+    table.reloadIfNeeded()
+    XCTAssertEqual(table.nextWords(after: "我"), ["需要"])
+  }
+
+  func testUnreadablePiTableFallsBackToOldTable() throws {
+    let dir = try makeTableDir()
+    let pi = dir.appendingPathComponent("nextword_pi.tsv")
+    let old = dir.appendingPathComponent("nextword.tsv")
+    // 非法 UTF-8：文件存在但读不出可用文本，必须回退旧表。
+    try Data([0xFF, 0xFE, 0x00, 0x81]).write(to: pi)
+    try "我\t需要\n".write(to: old, atomically: true, encoding: .utf8)
+    let table = NextWordFileTable(candidateURLs: [pi, old])
+    table.reloadIfNeeded()
+    XCTAssertEqual(table.nextWords(after: "我"), ["需要"])
+  }
+
+  func testEmptyPiTableFallsBackToOldTable() throws {
+    let dir = try makeTableDir()
+    let pi = dir.appendingPathComponent("nextword_pi.tsv")
+    let old = dir.appendingPathComponent("nextword.tsv")
+    try "".write(to: pi, atomically: true, encoding: .utf8)
+    try "我\t需要\n".write(to: old, atomically: true, encoding: .utf8)
+    let table = NextWordFileTable(candidateURLs: [pi, old])
+    table.reloadIfNeeded()
+    XCTAssertEqual(table.nextWords(after: "我"), ["需要"])
+  }
+
+  func testPiTableAppearingLaterIsPickedUpOnReload() throws {
+    let dir = try makeTableDir()
+    let pi = dir.appendingPathComponent("nextword_pi.tsv")
+    let old = dir.appendingPathComponent("nextword.tsv")
+    try "我\t需要\n".write(to: old, atomically: true, encoding: .utf8)
+    let table = NextWordFileTable(candidateURLs: [pi, old])
+    table.reloadIfNeeded()
+    XCTAssertEqual(table.nextWords(after: "我"), ["需要"])
+    try "我\t想,要\n".write(to: pi, atomically: true, encoding: .utf8)
+    table.reloadIfNeeded()
+    XCTAssertEqual(table.nextWords(after: "我"), ["想", "要"])
+  }
 }
