@@ -1358,6 +1358,11 @@ private extension KeyboardInputViewController {
     }
   }
 
+}
+
+// MARK: - 方案同步（internal：单测直接覆盖 3.2.41 播种时序，封装仍限模块内）
+
+extension KeyboardInputViewController {
   /// 九宫格 → t9；中文 26 键 / 自定义键盘 → 用户方案；数字、符号、英文等层不动方案。
   @MainActor
   func syncRimeSchemaWithKeyboardType() {
@@ -1390,7 +1395,9 @@ private extension KeyboardInputViewController {
       keyboardContext.englishSuggestionStore.clear()
     }
   }
+}
 
+private extension KeyboardInputViewController {
   func shutdownRIME() {
     /// 停止引擎，触发自造词等数据落盘
     rimeContext.shutdown()
