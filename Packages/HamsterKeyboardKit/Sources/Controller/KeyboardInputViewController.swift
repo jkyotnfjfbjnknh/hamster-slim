@@ -77,6 +77,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     viewWillSetupKeyboard()
     viewWillSyncWithContext()
     refreshPasteboardHintOnAppear()
+    refreshAIPolishStateSoon()
 
     // fix: 屏幕边缘按键触摸延迟
     // https://stackoverflow.com/questions/39813245/touchesbeganwithevent-is-delayed-at-left-edge-of-screen
@@ -90,6 +91,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 3.2.43: 键盘收起时取消在途 AI 请求并复位结果态，避免残留。
+    keyboardContext.aiPolishStore.cancel()
     // 3.2.39: 键盘消失时记住当前布局，下次弹出恢复（豆包分支不碰）。
     keyboardContext.saveLastKeyboardTypeIfNeeded()
     // 3.2.7：键盘收起时把学到的词备份到组里（需要完全访问；内容没变不拷），
@@ -116,6 +119,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     rebuildKeyboardIfReturnKeyTypeChanged()
     lastDoubaoHasText = nil
     refreshDoubaoReturnKeySoon()
+    refreshAIPolishStateSoon()
     // 3.2.22: 键盘刚弹出时按光标前文播种九键下文预测（无前文则无预测）
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
     // 3.2.35: 英文布局同样按光标前文播种补全/下一个词预测（句首/空格后）。
@@ -271,6 +275,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       calloutContext: calloutContext,
       rimeContext: rimeContext
     )
+    // 3.2.43: AI 结果态的「替换 / 重新润色 / 取消」回调。
+    keyboardRootView.onAIPolishReplace = { [weak self] in self?.applyAIPolishReplacement() }
+    keyboardRootView.onAIPolishRetry = { [weak self] in self?.retryAIPolish() }
+    keyboardRootView.onAIPolishCancel = { [weak self] in self?.cancelAIPolish() }
 
     // 设置键盘的View
     keyboardRootView.translatesAutoresizingMaskIntoConstraints = false
@@ -666,6 +674,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 3.2.39: 光标移动后的前文只作基线，不触发学习。
     keyboardContext.englishSuggestionStore.primeLearningContext(textDocumentProxy.documentContextBeforeInput)
     refreshDoubaoReturnKeySoon()
+    // 3.2.43: 选区/光标变化后刷新 AI 键可用状态。
+    refreshAIPolishStateSoon()
     // 3.2.22: 光标落到新位置后，按新位置的前文重播种九键下文预测
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
   }
@@ -702,6 +712,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 换了输入框（returnKeyType 变了）时刷新回车键
     rebuildKeyboardIfReturnKeyTypeChanged()
     refreshDoubaoReturnKeySoon()
+    // 3.2.43: 文本变化后刷新 AI 键可用状态（可见字符数 > 10 才可用）。
+    refreshAIPolishStateSoon()
 
     // 3.2.18: 英文联想按最新文本重算
     refreshEnglishSuggestions()
@@ -755,6 +767,66 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   private var lastDoubaoHasText: Bool?
+
+  // MARK: - AI 润色（3.2.43）
+
+  /// 文本/选区/按键动作后刷新 AI 键可用状态（下一轮主线程读代理最新文本）。
+  func refreshAIPolishStateSoon() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.keyboardContext.aiPolishStore.refreshAvailability(
+        hasFullAccess: self.hasFullAccess,
+        before: self.textDocumentProxy.documentContextBeforeInput,
+        after: self.textDocumentProxy.documentContextAfterInput)
+    }
+  }
+
+  /// 点击 AI 键：取光标前可见文本送 Workers。
+  func performAIPolishRequest() {
+    let store = keyboardContext.aiPolishStore
+    let before = textDocumentProxy.documentContextBeforeInput ?? ""
+    let after = textDocumentProxy.documentContextAfterInput ?? ""
+    store.refreshAvailability(hasFullAccess: hasFullAccess, before: before, after: after)
+    guard store.isEnabled else { return }
+    guard let url = AIPolishConfig.workersURL() else {
+      store.showNotice("请先在主 App 设置 AI 润色地址")
+      return
+    }
+    guard !before.isEmpty else {
+      store.showNotice("光标前没有可润色的文字")
+      return
+    }
+    store.request(original: before, url: url, token: AIPolishConfig.token())
+  }
+
+  /// 结果态「替换」：校验原文未变后删光标前可见文本并插入润色结果。
+  func applyAIPolishReplacement() {
+    let store = keyboardContext.aiPolishStore
+    let current = textDocumentProxy.documentContextBeforeInput ?? ""
+    if let replacement = store.replacement(currentBeforeInput: current) {
+      for _ in 0 ..< replacement.original.count {
+        textDocumentProxy.deleteBackward()
+      }
+      textDocumentProxy.insertText(replacement.polished)
+      store.finishReplacement()
+      scheduleEnglishSuggestionsRefresh()
+      refreshAIPolishStateSoon()
+    } else if store.isShowingResult {
+      store.abandonReplacement(notice: "原文已变化，已放弃替换")
+      refreshAIPolishStateSoon()
+    }
+  }
+
+  /// 结果态「重新润色」：对原文重发（不对结果二次润色）。
+  func retryAIPolish() {
+    keyboardContext.aiPolishStore.retry()
+  }
+
+  /// 结果态「取消」：不替换，恢复按键区。
+  func cancelAIPolish() {
+    keyboardContext.aiPolishStore.cancel()
+    refreshAIPolishStateSoon()
+  }
 
   // MARK: - Implementations KeyboardController
 
@@ -1010,6 +1082,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
    */
   open func performTextContextSync() {
     keyboardTextContext.sync(with: self)
+    // 3.2.43: 每次按键动作结束后刷新 AI 键可用状态（代理文本下一拍才更新）。
+    refreshAIPolishStateSoon()
   }
 
   // MARK: - Autocomplete

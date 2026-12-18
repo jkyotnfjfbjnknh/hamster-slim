@@ -47,13 +47,18 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
     return result
   }
 
-  /// 九宫格底行。液态玻璃（iOS 26 样式）下在空格右侧追加地球键，
-  /// 点击切到英文键盘（与 26 键英文底行的中英切换键对称）；
+  /// 九宫格底行。液态玻璃（iOS 26 样式）下：空格左侧插入 AI 润色键（3.2.43），
+  /// 空格右侧追加地球键，点击切到英文键盘（与 26 键英文底行的中英切换键对称）；
   /// 其他风格（含豆包）保持原来的 [123, #+=, 空格] 不变。
   open func bottomActions(for actions: KeyboardActionRows, context: KeyboardContext) -> KeyboardActions {
     let row = actions[3]
     guard context.isLiquidGlassEnabled else { return row }
-    return row + [.keyboardType(.alphabetic(.lowercased))]
+    var result: KeyboardActions = []
+    for action in row {
+      if action == .space { result.append(.aiPolish) }
+      result.append(action)
+    }
+    return result + [.keyboardType(.alphabetic(.lowercased))]
   }
 
   open func items(for actions: KeyboardActionRows, context: KeyboardContext) -> KeyboardLayoutItemRows {

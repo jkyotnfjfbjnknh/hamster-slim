@@ -5,6 +5,7 @@
 //  Created by morse on 2023/8/6.
 //
 
+import Combine
 import HamsterKit
 import OSLog
 import UIKit
@@ -104,6 +105,9 @@ public class KeyboardButton: UIControl {
   var userInterfaceStyle: UIUserInterfaceStyle
   private var enableButtonUnderBorder: Bool
 
+  /// 3.2.43: AI 键可用性变化时刷新灰/可用样式。
+  private var aiPolishSubscription: AnyCancellable?
+
   // MARK: - subview
 
   /// 按键内容视图
@@ -195,6 +199,24 @@ public class KeyboardButton: UIControl {
     }
 
     setupButtonContentView()
+    observeAIPolishStateIfNeeded()
+  }
+
+  /// AI 键是否允许响应触摸：不可用时完全不可按。
+  var isTouchEnabled: Bool {
+    if item.action == .aiPolish {
+      return keyboardContext.aiPolishStore.isEnabled
+    }
+    return true
+  }
+
+  private func observeAIPolishStateIfNeeded() {
+    guard item.action == .aiPolish else { return }
+    aiPolishSubscription = keyboardContext.aiPolishStore.$isEnabled
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshButtonStyle()
+      }
   }
 
   @available(*, unavailable)

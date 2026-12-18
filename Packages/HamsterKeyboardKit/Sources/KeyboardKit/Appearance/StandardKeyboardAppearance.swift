@@ -464,6 +464,9 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 根据给定 `isPressed` 状态， 用于特定操作的背景颜色。
   open func buttonBackgroundColor(for action: KeyboardAction, isPressed: Bool) -> UIColor {
+    if action == .aiPolish, !keyboardContext.aiPolishStore.isEnabled {
+      return aiPolishDisabledBackground
+    }
     if let color = doubaoButtonBackgroundColor(for: action, isPressed: isPressed) { return color }
     // 液态玻璃（iOS 26 样式）：照 iOS 26 系统键盘真机截图取色（IMG_1218 深色 / IMG_1219 浅色）：
     // 所有按键（字母键和 shift/删除/123/换行/空格）同一个颜色，浅色纯白、深色 #444444；
@@ -558,7 +561,23 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   }
 
   open func buttonBackgroundColor(for action: KeyboardAction, isPressed: Bool, hamsterColor: HamsterKeyboardColor) -> UIColor {
+    if action == .aiPolish, !keyboardContext.aiPolishStore.isEnabled {
+      return aiPolishDisabledBackground
+    }
     return action.buttonBackgroundColor(for: keyboardContext, isPressed: isPressed, hamsterColor: hamsterColor)
+  }
+
+  /// AI 键不可用（默认灰色）时的底色/前景色（3.2.43）。
+  private var aiPolishDisabledBackground: UIColor {
+    keyboardContext.hasDarkColorScheme
+      ? UIColor(white: 0.24, alpha: 1)
+      : UIColor(white: 0.90, alpha: 1)
+  }
+
+  private var aiPolishDisabledForeground: UIColor {
+    keyboardContext.hasDarkColorScheme
+      ? UIColor(white: 0.55, alpha: 1)
+      : UIColor(white: 0.62, alpha: 1)
   }
 
   /// The border style to use for a certain action.
@@ -712,6 +731,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     switch action {
     case .keyboardType(let type): return buttonFontSize(for: type)
     case .space: return 16
+    case .aiPolish: return 16
     default: return nil
     }
   }
@@ -774,6 +794,9 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的按键前景色。
   open func buttonForegroundColor(for action: KeyboardAction, isPressed: Bool) -> UIColor {
+    if action == .aiPolish, !keyboardContext.aiPolishStore.isEnabled {
+      return aiPolishDisabledForeground
+    }
     if isDoubaoStyleEnabled, action.buttonForegroundColorForAllStates == nil {
       if case .primary(let type) = action, !type.isSystemAction {
         return isDoubaoReturnDisabled(action) ? DoubaoStyle.disabledReturnText(dark: keyboardContext.hasDarkColorScheme) : .white
@@ -784,7 +807,10 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   }
 
   open func buttonForegroundColor(for action: KeyboardAction, isPressed: Bool, hamsterColor: HamsterKeyboardColor) -> UIColor {
-    action.buttonForegroundColor(for: keyboardContext, isPressed: isPressed, hamsterColor: hamsterColor)
+    if action == .aiPolish, !keyboardContext.aiPolishStore.isEnabled {
+      return aiPolishDisabledForeground
+    }
+    return action.buttonForegroundColor(for: keyboardContext, isPressed: isPressed, hamsterColor: hamsterColor)
   }
 
   open func buttonSwipeForegroundColor(for action: KeyboardAction, hamsterColor: HamsterKeyboardColor) -> UIColor {

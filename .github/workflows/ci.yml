@@ -232,6 +232,7 @@ jobs:
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testPrepareFailureMarkerLifecycle' \
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testLocalDeployNotCurrentWithoutBundledData' \
             '-only-testing:HamsterKitTests/DictUpdateTest' \
+            '-only-testing:HamsterKitTests/AIPolishConfigTest' \
             '-only-testing:HamsterKitTests/KeyboardEnabledCheckTest' \
             CODE_SIGNING_ALLOWED=NO
 
@@ -256,6 +257,8 @@ jobs:
                       'DictUpdateTest/testBundledBaselineVersion',
                       'DictUpdateTest/testSuccessfulStage', 'DictUpdateTest/testHashMismatchRejected',
                       'DictUpdateTest/testInstallOverlayAndRollback',
+                      'AIPolishConfigTest/testValidatedWorkersURL',
+                      'AIPolishConfigTest/testStoreRoundtripAndClear',
                       'KeyboardEnabledCheckTest/testIsEnabledTeamSuffixedModeID',
                       'KeyboardEnabledCheckTest/testInstalledKeyboardBundleIDReadsRewrittenAppex'}
           passed = set()
@@ -389,6 +392,7 @@ jobs:
             '-only-testing:HamsterKeyboardKitTests/EnglishCandidateBarLayoutTest' \
             '-only-testing:HamsterKeyboardKitTests/PasteboardHintTest' \
             '-only-testing:HamsterKeyboardKitTests/KeyboardLayoutPersistenceTest' \
+            '-only-testing:HamsterKeyboardKitTests/AIPolishTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify keyboard-path test actually ran and passed
@@ -407,8 +411,9 @@ jobs:
           # + 2 English candidate-bar layout (3.2.33)
           # + 14 pasteboard hint (3.2.37/3.2.38)
           # + 13 English learning (3.2.39)
-          # + 8 keyboard layout persistence (3.2.39) = 81 cases.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 81:
+          # + 8 keyboard layout persistence (3.2.39)
+          # + 13 AI polish (3.2.43) = 94 cases.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 94:
               sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
           print('Verified keyboard-path English test passed')
           PY
@@ -679,8 +684,10 @@ jobs:
               # 3.2.15 network audit: no baked-in download endpoint may
               # ship (the dict manifest address is user-entered at
               # runtime; the one hardcoded address from the old stub is
-              # burned and must never reappear), no GitHub API host, and
-              # the keyboard extension must stay network-free.
+              # burned and must never reappear), and no GitHub API host.
+              # 3.2.43: the keyboard extension's URLSession is the approved
+              # AI-polish exception (user-entered Workers URL only), so the
+              # old "extension network-free" binary assertion is retired.
           PY
           python3 - "$CI_OUTPUT_DIR/$IPA_NAME" <<'PY'
           import sys, zipfile
@@ -695,9 +702,7 @@ jobs:
               sys.exit('Burned dict endpoint string found in a shipped binary')
           if b'api.github.com' in app_bin or b'api.github.com' in kb_bin:
               sys.exit('api.github.com found in a shipped binary')
-          if b'URLSession' in kb_bin:
-              sys.exit('URLSession found in keyboard extension binary')
-          print('Validated network audit: no baked-in endpoint, no api.github.com, extension network-free')
+          print('Validated network audit: no baked-in endpoint, no api.github.com (keyboard URLSession is AI polish only)')
           PY
 
       - name: Upload CI artifacts

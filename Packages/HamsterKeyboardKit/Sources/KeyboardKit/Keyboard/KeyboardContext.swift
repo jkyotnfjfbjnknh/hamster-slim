@@ -262,6 +262,9 @@ public class KeyboardContext: ObservableObject {
   /// 3.2.37: 粘贴板提示状态（预测栏前四字符、点选上屏）。
   public let pasteboardHintStore = PasteboardHintStore()
 
+  /// 3.2.43: 九键 AI 润色状态（状态机 + 请求 + 可用性）。
+  public let aiPolishStore: AIPolishStore
+
   /**
    Hamster 应用配置
    */
@@ -272,7 +275,9 @@ public class KeyboardContext: ObservableObject {
 
    创建 context 实例
    */
-  public init() {}
+  public init(aiPolishStore: AIPolishStore = AIPolishStore()) {
+    self.aiPolishStore = aiPolishStore
+  }
 
   /**
    Create a context instance that is initially synced with

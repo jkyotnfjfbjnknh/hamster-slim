@@ -16,6 +16,7 @@ public extension KeyboardButton {
   }
 
   func tryHandlePress(_ touch: UITouch, event: UIEvent?) {
+    guard isTouchEnabled else { return }
     guard !isPressed else { return }
     isPressed = true
     updateButtonStyle(isPressed: true)

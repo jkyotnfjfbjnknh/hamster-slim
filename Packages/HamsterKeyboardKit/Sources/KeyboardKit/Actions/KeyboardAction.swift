@@ -168,6 +168,9 @@ public enum KeyboardAction: Codable, Hashable {
   /// 快捷指令
   case shortCommand(ShortcutCommand)
 
+  /// AI 润色（3.2.43，仅九键液态玻璃底行空格左侧）
+  case aiPolish
+
   // 注意: 新增类型后补充 hash 代码
   public func hash(into hasher: inout Hasher) {
     switch self {
@@ -206,6 +209,7 @@ public enum KeyboardAction: Codable, Hashable {
     case .cleanSpellingArea: hasher.combine("cleanSpellingArea")
     case .delimiter: hasher.combine("delimiter")
     case .shortCommand(let ls): hasher.combine("shortCommand(\(ls.rawValue))")
+    case .aiPolish: hasher.combine("aiPolish")
     case .url(let url, let id): hasher.combine("url(\(url?.path ?? ""),\(id ?? ""))")
     }
   }
@@ -251,6 +255,7 @@ public enum KeyboardAction: Codable, Hashable {
     case (.cleanSpellingArea, .cleanSpellingArea): return true
     case (.delimiter, .delimiter): return true
     case (.shortCommand(let ls), .shortCommand(let rs)): return ls == rs
+    case (.aiPolish, .aiPolish): return true
     default: return false
     }
   }

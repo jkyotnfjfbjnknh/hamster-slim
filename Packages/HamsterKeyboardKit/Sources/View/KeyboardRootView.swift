@@ -151,6 +151,30 @@ class KeyboardRootView: NibLessView {
     return view
   }()
 
+  /// 3.2.43: AI 结果态回调（由 KeyboardInputViewController 注入）。
+  var onAIPolishReplace: (() -> Void)?
+  var onAIPolishRetry: (() -> Void)?
+  var onAIPolishCancel: (() -> Void)?
+
+  /// 3.2.43: AI 润色结果面板（占满整个键盘区域，所有按键与候选栏消失）。
+  private lazy var aiPolishResultView: AIPolishResultView = {
+    let view = AIPolishResultView(frame: .zero)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.isHidden = true
+    view.onReplace = { [weak self] in self?.onAIPolishReplace?() }
+    view.onRetry = { [weak self] in self?.onAIPolishRetry?() }
+    view.onCancel = { [weak self] in self?.onAIPolishCancel?() }
+    return view
+  }()
+
+  /// 3.2.43: 键盘上方短提示条（正在润色 / 失败原因 / 放弃替换）。
+  private lazy var aiPolishToastView: AIPolishToastView = {
+    let view = AIPolishToastView(frame: .zero)
+    view.isHidden = true
+    view.alpha = 0
+    return view
+  }()
+
   /// 主键盘
   private lazy var primaryKeyboardView: UIView = {
     if let view = chooseKeyboard(keyboardType: keyboardContext.keyboardType) {
@@ -329,6 +353,7 @@ class KeyboardRootView: NibLessView {
     } else {
       addSubview(primaryKeyboardView)
     }
+    addSubview(aiPolishToastView)
   }
 
   /// 激活约束
@@ -350,6 +375,51 @@ class KeyboardRootView: NibLessView {
     } else {
       NSLayoutConstraint.activate(createNoToolbarConstraints())
     }
+    NSLayoutConstraint.activate([
+      aiPolishToastView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+      aiPolishToastView.centerXAnchor.constraint(equalTo: centerXAnchor),
+      aiPolishToastView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+      aiPolishToastView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+    ])
+  }
+
+  // MARK: - AI 润色结果态（3.2.43）
+
+  private func updateAIPolishOverlay(_ phase: AIPolishPhase) {
+    switch phase {
+    case .result(_, let polished):
+      if aiPolishResultView.superview == nil {
+        addSubview(aiPolishResultView)
+        NSLayoutConstraint.activate([
+          aiPolishResultView.topAnchor.constraint(equalTo: topAnchor),
+          aiPolishResultView.bottomAnchor.constraint(equalTo: bottomAnchor),
+          aiPolishResultView.leadingAnchor.constraint(equalTo: leadingAnchor),
+          aiPolishResultView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+      }
+      aiPolishResultView.update(result: polished)
+      aiPolishResultView.isHidden = false
+      toolbarView.isHidden = true
+      primaryKeyboardView.isHidden = true
+      bringSubviewToFront(aiPolishResultView)
+      if !aiPolishToastView.isHidden { bringSubviewToFront(aiPolishToastView) }
+    default:
+      guard aiPolishResultView.superview != nil else { return }
+      aiPolishResultView.isHidden = true
+      let toolboxOpen = toolboxView != nil
+      toolbarView.isHidden = toolboxOpen
+      primaryKeyboardView.isHidden = toolboxOpen
+      if !aiPolishToastView.isHidden { bringSubviewToFront(aiPolishToastView) }
+    }
+  }
+
+  private func updateAIPolishToast(_ notice: String?) {
+    guard let notice, !notice.isEmpty else {
+      aiPolishToastView.hide()
+      return
+    }
+    aiPolishToastView.show(notice)
+    bringSubviewToFront(aiPolishToastView)
   }
 
   /// 工具栏静态约束（不会发生变动）
@@ -389,6 +459,16 @@ class KeyboardRootView: NibLessView {
   }
 
   func combine() {
+    // 3.2.43: AI 结果态覆盖整个键盘区域；提示条显示请求中/失败原因。
+    keyboardContext.aiPolishStore.$phase
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] phase in self?.updateAIPolishOverlay(phase) }
+      .store(in: &subscriptions)
+    keyboardContext.aiPolishStore.$notice
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] notice in self?.updateAIPolishToast(notice) }
+      .store(in: &subscriptions)
+
     // 豆包风格长按空格「移动光标」模式（3.2.7，IMG_1436）
     NotificationCenter.default.publisher(for: .hamsterDoubaoCursorMode)
       .receive(on: DispatchQueue.main)
@@ -475,6 +555,7 @@ class KeyboardRootView: NibLessView {
 
           primaryKeyboardView = keyboardView
           addSubview(primaryKeyboardView)
+          primaryKeyboardView.isHidden = keyboardContext.aiPolishStore.isShowingResult
           if let toolbox = toolboxView { bringSubviewToFront(toolbox); primaryKeyboardView.isHidden = true }
 
           // 工具栏收缩时约束
@@ -489,6 +570,7 @@ class KeyboardRootView: NibLessView {
           primaryKeyboardView.removeFromSuperview()
           primaryKeyboardView = keyboardView
           addSubview(primaryKeyboardView)
+          primaryKeyboardView.isHidden = keyboardContext.aiPolishStore.isShowingResult
           if let toolbox = toolboxView { bringSubviewToFront(toolbox); primaryKeyboardView.isHidden = true }
           NSLayoutConstraint.activate(createNoToolbarConstraints())
         }

@@ -8,7 +8,7 @@
 //  - App 不内置任何词库下载地址。清单地址由用户自己托管、自己在
 //    设置页填入；本文件只有格式定义与校验逻辑，没有任何 URL 常量。
 //  - 本文件只依赖 Foundation，不碰网络（传输层见 DictUpdateTransport，
-//    其 URLSession 实现只存在于主 App 的 HamsteriOS 包，键盘扩展零联网）。
+//    其 URLSession 实现只存在于主 App 的 HamsteriOS 包；键盘扩展不链接本包，3.2.43 起另有 AI 润色联网出口）。
 //
 
 import Foundation

@@ -1,0 +1,347 @@
+//
+//  AIPolishTest.swift
+//
+//  3.2.43: 九键 AI 润色最小闭环的可测逻辑测试（不触网，传输层用 stub）。
+//  覆盖：启用判定（可见字符数 > 10 / 完全访问 / 合法地址 / 非请求中）、
+//  协议编码与响应解析、错误映射、状态机迁移、替换前原文校验、
+//  异步请求成功/超时失败/取消流程、九键底行布局与 AI 键样式。
+//
+
+import Combine
+import Foundation
+import HamsterKit
+import UIKit
+import XCTest
+
+@testable import HamsterKeyboardKit
+
+private final class StubAIPolishTransport: AIPolishTransport {
+  var results: [Result<(Data, URLResponse), Error>] = []
+  private(set) var requests: [URLRequest] = []
+
+  func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    requests.append(request)
+    guard !results.isEmpty else { throw URLError(.badServerResponse) }
+    return try results.removeFirst().get()
+  }
+}
+
+final class AIPolishTest: XCTestCase {
+  private func makeDefaults() -> UserDefaults {
+    let suite = "AIPolishTest-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+    return defaults
+  }
+
+  private func httpResponse(status: Int) -> HTTPURLResponse {
+    HTTPURLResponse(
+      url: URL(string: "https://example.workers.dev")!,
+      statusCode: status,
+      httpVersion: nil,
+      headerFields: nil
+    )!
+  }
+
+  private func makeLiquidGlassContext(store: AIPolishStore) -> KeyboardContext {
+    let keyboard = KeyboardConfiguration(
+      useKeyboardType: "chineseNineGrid",
+      liquidGlassStyle: true,
+      doubaoStyle: false)
+    let context = KeyboardContext(aiPolishStore: store)
+    context.hamsterConfiguration = HamsterConfiguration(keyboard: keyboard)
+    context.deviceType = .phone
+    context.interfaceOrientation = .portrait
+    context.screenSize = CGSize(width: 440, height: 956)
+    context.setKeyboardType(.chineseNineGrid)
+    return context
+  }
+
+  // MARK: - 启用判定
+
+  func testVisibleCharacterCountAndEligibility() {
+    XCTAssertEqual(AIPolishLogic.visibleCharacterCount(before: nil, after: nil), 0)
+    XCTAssertEqual(AIPolishLogic.visibleCharacterCount(before: "12345", after: "67890"), 10)
+    XCTAssertFalse(AIPolishLogic.isEligibleText(before: "12345", after: "67890"), "正好 10 个字符不可用")
+    XCTAssertTrue(AIPolishLogic.isEligibleText(before: "12345", after: "678901"), "超过 10 个字符才可用")
+    XCTAssertFalse(AIPolishLogic.isEligibleText(before: nil, after: "1234567890"))
+    // 按 Swift Character（字素簇）计数：一个 emoji 算 1 个字符。
+    XCTAssertEqual(AIPolishLogic.visibleCharacterCount(before: "😀😀", after: "字"), 3)
+  }
+
+  func testEnabledRequiresFullAccessValidURLAndIdlePhase() {
+    let url = URL(string: "https://example.workers.dev")!
+    let text = String(repeating: "字", count: 11)
+
+    XCTAssertTrue(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil))
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: false, url: url, before: text, after: nil), "完全访问未开不可用")
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: nil, before: text, after: nil), "地址未填/非法不可用")
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: "短", after: nil), "可见字符数不足不可用")
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil, phase: .requesting(original: text)), "请求中不可用")
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil, phase: .result(original: text, polished: "润色")), "结果态不可用")
+  }
+
+  // MARK: - 协议
+
+  func testRequestEncodesTextAndOptionalTokenHeader() throws {
+    let url = URL(string: "https://example.workers.dev/polish")!
+    let request = try AIPolishProtocol.makeRequest(url: url, text: "你好世界")
+    XCTAssertEqual(request.httpMethod, "POST")
+    XCTAssertEqual(request.url, url)
+    XCTAssertEqual(request.timeoutInterval, 10, accuracy: 0.0001)
+    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+    XCTAssertNil(request.value(forHTTPHeaderField: AIPolishConfig.tokenHeaderName))
+    let body = try XCTUnwrap(request.httpBody)
+    let decoded = try JSONDecoder().decode(AIPolishRequestPayload.self, from: body)
+    XCTAssertEqual(decoded.text, "你好世界")
+    // 请求体键名严格是 text
+    let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    XCTAssertEqual(json["text"] as? String, "你好世界")
+    XCTAssertEqual(json.count, 1)
+
+    let withToken = try AIPolishProtocol.makeRequest(url: url, text: "你好世界", token: "secret-token")
+    XCTAssertEqual(withToken.value(forHTTPHeaderField: AIPolishConfig.tokenHeaderName), "secret-token")
+
+    // 非 https 地址拒绝构造
+    XCTAssertThrowsError(try AIPolishProtocol.makeRequest(url: URL(string: "http://example.workers.dev")!, text: "x")) {
+      XCTAssertEqual($0 as? AIPolishError, .notConfigured)
+    }
+  }
+
+  func testResponseParsingTrimsAndRejectsInvalid() throws {
+    let ok = Data("{\"result\":\"  润色后的文本 \\n\"}".utf8)
+    XCTAssertEqual(try AIPolishProtocol.parseResponse(data: ok, statusCode: 200), "润色后的文本")
+
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{}".utf8), statusCode: 200)) {
+      XCTAssertEqual($0 as? AIPolishError, .invalidResponse)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"result\":\"   \"}".utf8), statusCode: 200)) {
+      XCTAssertEqual($0 as? AIPolishError, .emptyResult)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("not-json".utf8), statusCode: 200)) {
+      XCTAssertEqual($0 as? AIPolishError, .invalidResponse)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"result\":\"x\"}".utf8), statusCode: 500)) {
+      XCTAssertEqual($0 as? AIPolishError, .server(500))
+    }
+  }
+
+  func testErrorMapping() {
+    XCTAssertEqual(AIPolishProtocol.mapError(URLError(.timedOut)), .timeout)
+    XCTAssertEqual(AIPolishProtocol.mapError(URLError(.cancelled)), .cancelled)
+    XCTAssertEqual(AIPolishProtocol.mapError(AIPolishError.emptyResult), .emptyResult)
+    if case .network = AIPolishProtocol.mapError(URLError(.notConnectedToInternet)) {
+      // expected
+    } else {
+      XCTFail("URLError.notConnectedToInternet should map to .network")
+    }
+  }
+
+  // MARK: - 状态机
+
+  func testStateMachineTransitions() {
+    var machine = AIPolishStateMachine()
+    XCTAssertEqual(machine.phase, .idle)
+    XCTAssertFalse(machine.receiveResult(polished: "x"), "idle 不能直接收结果")
+    XCTAssertFalse(machine.beginRequest(original: ""), "空原文不发请求")
+
+    XCTAssertTrue(machine.beginRequest(original: "原文"))
+    XCTAssertEqual(machine.phase, .requesting(original: "原文"))
+    XCTAssertFalse(machine.beginRequest(original: "另一段"), "请求中不能重复发")
+    let retriedWhileRequesting = machine.retry()
+    XCTAssertNil(retriedWhileRequesting, "请求中不能重新润色")
+
+    XCTAssertTrue(machine.receiveResult(polished: " 结果 "))
+    XCTAssertEqual(machine.phase, .result(original: "原文", polished: "结果"))
+    XCTAssertTrue(machine.isShowingResult)
+
+    // 重新润色：对原文重发，不是对结果
+    XCTAssertEqual(machine.retry(), "原文")
+    XCTAssertEqual(machine.phase, .requesting(original: "原文"))
+
+    XCTAssertTrue(machine.fail())
+    XCTAssertEqual(machine.phase, .idle)
+
+    XCTAssertTrue(machine.beginRequest(original: "原文"))
+    XCTAssertTrue(machine.receiveResult(polished: "结果"))
+    XCTAssertTrue(machine.cancel())
+    XCTAssertEqual(machine.phase, .idle)
+    XCTAssertFalse(machine.cancel(), "idle 再取消是 no-op")
+  }
+
+  func testReplacementRequiresUnchangedOriginal() {
+    var machine = AIPolishStateMachine()
+    XCTAssertTrue(machine.beginRequest(original: "要润色的原文"))
+    XCTAssertTrue(machine.receiveResult(polished: "润色结果"))
+    XCTAssertEqual(
+      machine.replacement(currentBeforeInput: "要润色的原文"),
+      AIPolishReplacement(original: "要润色的原文", polished: "润色结果"))
+    XCTAssertNil(machine.replacement(currentBeforeInput: "要润色的原文改"), "原文变化必须放弃替换")
+    XCTAssertNil(machine.replacement(currentBeforeInput: nil))
+    XCTAssertTrue(machine.finishReplacement())
+    XCTAssertEqual(machine.phase, .idle)
+    XCTAssertNil(machine.replacement(currentBeforeInput: "要润色的原文"), "替换完成后不再有结果")
+  }
+
+  // MARK: - Store 异步流程
+
+  func testStoreRequestSuccessRetryAndReplace() throws {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let url = try XCTUnwrap(AIPolishConfig.workersURL(from: defaults))
+    let stub = StubAIPolishTransport()
+    stub.results = [
+      .success((Data("{\"result\":\"润色后的文本\"}".utf8), httpResponse(status: 200))),
+      .success((Data("{\"result\":\"再次润色\"}".utf8), httpResponse(status: 200))),
+    ]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let original = "这是一段需要润色的文字"
+    store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
+    XCTAssertTrue(store.isEnabled)
+
+    var exp = expectation(description: "first result")
+    var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
+      if case .result = phase { exp.fulfill() }
+    }
+    XCTAssertTrue(store.request(original: original, url: url))
+    XCTAssertEqual(store.phase, .requesting(original: original))
+    XCTAssertFalse(store.isEnabled, "请求中 AI 键变灰")
+    XCTAssertEqual(store.notice, "正在润色…")
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+
+    XCTAssertEqual(store.phase, .result(original: original, polished: "润色后的文本"))
+    XCTAssertFalse(store.isEnabled, "结果态按键区被结果面板占据")
+    XCTAssertNil(store.notice)
+    XCTAssertEqual(stub.requests.count, 1)
+    XCTAssertEqual(store.replacement(currentBeforeInput: original)?.polished, "润色后的文本")
+    XCTAssertNil(store.replacement(currentBeforeInput: original + "改"))
+
+    // 重新润色：重发原文
+    exp = expectation(description: "retry result")
+    token = store.$phase.dropFirst().sink { phase in
+      if case .result(_, let polished) = phase, polished == "再次润色" { exp.fulfill() }
+    }
+    XCTAssertTrue(store.retry())
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+    XCTAssertEqual(stub.requests.count, 2)
+    let secondBody = try XCTUnwrap(stub.requests.last?.httpBody)
+    XCTAssertEqual(try JSONDecoder().decode(AIPolishRequestPayload.self, from: secondBody).text, original)
+    XCTAssertEqual(store.phase, .result(original: original, polished: "再次润色"))
+
+    store.finishReplacement()
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertTrue(store.isEnabled, "替换完成后条件仍满足则恢复可用")
+  }
+
+  func testStoreTimeoutFailureRestoresEnabledAndShowsNotice() {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let url = AIPolishConfig.workersURL(from: defaults)!
+    let stub = StubAIPolishTransport()
+    stub.results = [.failure(URLError(.timedOut))]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let original = "这是一段需要润色的文字"
+    store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
+    XCTAssertTrue(store.isEnabled)
+
+    let exp = expectation(description: "failure returns to idle")
+    var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
+      if phase == .idle { exp.fulfill() }
+    }
+    XCTAssertTrue(store.request(original: original, url: url))
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertTrue(store.isEnabled, "超时失败后恢复可用")
+    let notice = store.notice ?? ""
+    XCTAssertTrue(notice.contains("超时"), "应有可见超时提示，实际：\(notice)")
+  }
+
+  func testStoreCancelResetsAndIgnoresLateResponse() {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let url = AIPolishConfig.workersURL(from: defaults)!
+    let stub = StubAIPolishTransport()
+    stub.results = [.success((Data("{\"result\":\"迟到的结果\"}".utf8), httpResponse(status: 200)))]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let original = "这是一段需要润色的文字"
+    store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
+    XCTAssertTrue(store.request(original: original, url: url))
+    store.cancel()
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertTrue(store.isEnabled)
+    XCTAssertNil(store.notice)
+
+    let done = expectation(description: "late response ignored")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { done.fulfill() }
+    wait(for: [done], timeout: 1)
+    XCTAssertEqual(store.phase, .idle, "取消后迟到的响应不得改回结果态")
+  }
+
+  func testAbandonReplacementResetsAndShowsNotice() throws {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let stub = StubAIPolishTransport()
+    stub.results = [.success((Data("{\"result\":\"润色后的文本\"}".utf8), httpResponse(status: 200)))]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let original = "这是一段需要润色的文字"
+    store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
+    let exp = expectation(description: "result before abandon")
+    var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
+      if case .result = phase { exp.fulfill() }
+    }
+    let url = try XCTUnwrap(AIPolishConfig.workersURL(from: defaults))
+    XCTAssertTrue(store.request(original: original, url: url))
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+
+    store.abandonReplacement(notice: "原文已变化，已放弃替换")
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertEqual(store.notice, "原文已变化，已放弃替换")
+    XCTAssertTrue(store.isEnabled)
+  }
+
+  // MARK: - 布局与样式
+
+  func testLiquidGlassNineGridBottomRowHasAILeftOfSpace() {
+    let store = AIPolishStore(transport: StubAIPolishTransport(), defaults: makeDefaults())
+    let context = makeLiquidGlassContext(store: store)
+    XCTAssertTrue(context.isLiquidGlassEnabled)
+    let rows = ChineseNineGridLayoutProvider().actions(context: context)
+    let bottom = rows.last ?? []
+    XCTAssertEqual(bottom, [
+      .keyboardType(.numericNineGrid),
+      .keyboardType(.classifySymbolic),
+      .aiPolish,
+      .space,
+      .keyboardType(.alphabetic(.lowercased)),
+    ])
+  }
+
+  func testAIKeyTextAndDisabledVersusEnabledStyle() {
+    let defaults = makeDefaults()
+    let store = AIPolishStore(transport: StubAIPolishTransport(), defaults: defaults)
+    let context = makeLiquidGlassContext(store: store)
+    let appearance = StandardKeyboardAppearance(keyboardContext: context)
+    XCTAssertEqual(appearance.buttonText(for: .aiPolish), "AI")
+    XCTAssertEqual(appearance.buttonFontSize(for: .aiPolish), 16, accuracy: 0.0001)
+
+    // 未填地址 / 未开完全访问：默认灰色
+    let disabledBackground = appearance.buttonBackgroundColor(for: .aiPolish, isPressed: false)
+    let disabledForeground = appearance.buttonForegroundColor(for: .aiPolish, isPressed: false)
+    XCTAssertFalse(store.isEnabled)
+
+    // 填地址 + 完全访问 + 可见字符 > 10：变为可用样式
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    store.refreshAvailability(hasFullAccess: true, before: String(repeating: "字", count: 11), after: nil)
+    XCTAssertTrue(store.isEnabled)
+    let enabledBackground = appearance.buttonBackgroundColor(for: .aiPolish, isPressed: false)
+    let enabledForeground = appearance.buttonForegroundColor(for: .aiPolish, isPressed: false)
+    XCTAssertNotEqual(disabledBackground, enabledBackground)
+    XCTAssertNotEqual(disabledForeground, enabledForeground)
+  }
+}

@@ -121,6 +121,7 @@ public class SettingsViewController: DoubaoFormViewController {
       nav("常用语", nil, .customPhrase),
       nav("词库管理", nil, .dictionary),
       nav("词库更新", "下载新词库，地址自填", .dictUpdate),
+      nav("AI 润色", "九键 AI 键的 Workers 地址，地址自填", .aiPolish),
     ], spacingAfter: 35)
 
     addSectionTitle("隐私与权限", symbol: "lock")

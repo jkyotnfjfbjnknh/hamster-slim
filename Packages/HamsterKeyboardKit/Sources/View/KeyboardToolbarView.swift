@@ -418,6 +418,15 @@ class KeyboardToolbarView: NibLessView {
         self.refreshCandidateBarVisibility()
       }
       .store(in: &subscriptions)
+    // 3.2.43: AI 结果态优先级最高：候选栏/预测/粘贴板提示一律让位。
+    keyboardContext.aiPolishStore.$phase
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self else { return }
+        guard !keyboardContext.enableEmbeddedInputMode else { return }
+        self.refreshCandidateBarVisibility()
+      }
+      .store(in: &subscriptions)
     // 3.2.30: 切到字母布局时清掉残留拼音行文字并重裁决候选栏显隐。
     keyboardContext.keyboardTypePublished
       .receive(on: DispatchQueue.main)
@@ -436,9 +445,11 @@ class KeyboardToolbarView: NibLessView {
   /// 英文联想在场时候选栏显示。
   private func refreshCandidateBarVisibility() {
     let userInputKey = rimeContext.userInputKey
-    let showCandidateBar = !userInputKey.isEmpty || predictionBarActive || englishSuggestionBarActive || pasteboardHintBarActive
-    commonFunctionBar.isHidden = showCandidateBar
-    candidateBarView.isHidden = !showCandidateBar
+    // 3.2.43: AI 结果态优先级最高，候选栏/预测/粘贴板提示全部让位。
+    let aiResultActive = keyboardContext.aiPolishStore.isShowingResult
+    let showCandidateBar = !aiResultActive && (!userInputKey.isEmpty || predictionBarActive || englishSuggestionBarActive || pasteboardHintBarActive)
+    commonFunctionBar.isHidden = aiResultActive || showCandidateBar
+    candidateBarView.isHidden = aiResultActive || !showCandidateBar
     updateDoubaoQuickSymbolBar()
     if !candidateBarView.isHidden, candidateBarView.superview == nil {
       candidateBarView.setStyle(style)

@@ -13,7 +13,7 @@
 			<key>PrimaryLanguage</key>
 			<string>zh-Hans</string>
 			<key>RequestsOpenAccess</key>
-			<true/><!-- 只让系统设置里出现完全访问开关，用户仍需手动开；不开也能正常打字。开了完全访问键盘也不联网。 -->
+			<true/><!-- 只让系统设置里出现完全访问开关，用户仍需手动开；不开也能正常打字。开了完全访问后，仅九键 AI 润色会在用户主动点 AI 键且已填 Workers 地址时联网。 -->
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.keyboard-service</string>

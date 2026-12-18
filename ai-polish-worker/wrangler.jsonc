@@ -1,0 +1,13 @@
+{
+  // Cloudflare Workers 配置：绑定 Workers AI，默认模型 qwen3.8-27b。
+  // 部署前可把 name 改成你喜欢的 Worker 名；本文件不含任何真实地址/token。
+  "name": "hamster-ai-polish",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    "MODEL": "@cf/qwen/qwen3.8-27b"
+  }
+}

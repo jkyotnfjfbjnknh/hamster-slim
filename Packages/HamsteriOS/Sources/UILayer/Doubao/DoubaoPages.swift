@@ -29,6 +29,7 @@ enum DoubaoPages {
     case .pasteboardHint: return DoubaoPasteboardHintViewController()
     case .debugOptions: return DoubaoDebugOptionsViewController()
     case .dictUpdate: return DoubaoDictUpdateViewController()
+    case .aiPolish: return DoubaoAIPolishViewController()
     default: return nil
     }
   }
@@ -425,7 +426,7 @@ final class DoubaoPrivacyModeViewController: DoubaoFormViewController {
     addCard([
       DoubaoRadioRow(
         title: "离线输入模式",
-        detail: "键盘完全在本机运行，不联网、不收集任何个人数据，打字内容只在本机处理和学习。没有语音转文字、智能联想等需要云端的功能。",
+        detail: "打字内容默认只在本机处理和学习。唯一例外是你在「AI 润色」页填写 Workers 地址后，主动点键盘九键的 AI 键时，会把光标前可见文本发往你填写的地址；未填地址时该功能休眠、不联网。没有语音转文字、智能联想等需要云端的功能。",
         isSelected: true,
         action: nil
       ),
@@ -450,8 +451,8 @@ final class DoubaoPermissionListViewController: DoubaoFormViewController {
 
   override func buildContent() {
     let items: [(String, String)] = [
-      ("允许完全访问（可选）", "只用于按键振动和按键音。不开也能正常打字；键盘始终使用自己的私有目录，不读写共享数据。"),
-      ("网络", "键盘不联网。主 App 只在你于「词库更新」页填入清单地址、并手动点「检查更新」时，才会按你填的地址下载词库包；不填地址则不发出任何网络请求，没有其他联网功能。"),
+      ("允许完全访问（可选）", "用于按键振动和按键音、读取共享词库配置，以及九键 AI 润色（未开完全访问时 AI 键不可用）。不开也能正常打字；键盘始终使用自己的私有目录。"),
+      ("网络", "主 App 只在你于「词库更新」页填入清单地址、并手动点「检查更新」时，才会按你填的地址下载词库包。键盘扩展只在你于「AI 润色」页填入 Workers 地址、并主动点九键 AI 键时，才把光标前可见文本发往该地址；未填地址或地址非法时 AI 键保持灰色、不发出请求。没有其他联网功能。"),
       ("文件", "只在你导入/导出输入方案、备份与恢复、文件管理时，访问你自己选择的文件。"),
     ]
     for (title, detail) in items {

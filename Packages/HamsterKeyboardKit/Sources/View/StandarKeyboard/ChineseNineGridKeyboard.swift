@@ -231,11 +231,11 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
           staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
         } else {
           if button.row + 1 == keyboardRows.endIndex {
-            // 空格键不设置宽度约束，吃掉底行剩余宽度。3.2.21 起底行是
-            // [123, #+=, 空格]，液态玻璃下末尾再跟一个地球键；必须按动作
-            // 判空格，不能按「最后一键 = 系统键固定宽」的位置假设，否则
-            // 空格会被压成系统键宽。地球键按末列固定宽处理，空格自动让出宽度。
-            if button.item.action != .space, button.column == 1 || button.column + 1 == row.endIndex {
+            // 空格键不设置宽度约束，吃掉底行剩余宽度。液态玻璃下底行是
+            // [123, #+=, AI, 空格, 地球]（3.2.43 起 AI 在空格左侧）；
+            // 必须按动作判空格，底行其余非空格键（#+= / AI / 地球）一律按
+            // 系统键固定宽处理，空格自动让出宽度。
+            if button.item.action != .space {
               staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: lowerSystemButtonWidth.percentageValue!))
             }
           } else {

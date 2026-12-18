@@ -64,6 +64,7 @@ public class KeyboardTouchView: NibLessView {
       // 返回 touch 在给定视图坐标系中的当前位置。
       let point = touch.location(in: self)
       guard let button = findNearestView(point) else { continue }
+      if let keyboardButton = button as? KeyboardButton, !keyboardButton.isTouchEnabled { continue }
       guard touchOwnership(touch, button: button) else { continue }
 
       // 未释放的旧按键被新按键顶替

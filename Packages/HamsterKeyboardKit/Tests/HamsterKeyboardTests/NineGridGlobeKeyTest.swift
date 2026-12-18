@@ -44,9 +44,11 @@ final class NineGridGlobeKeyTest: XCTestCase {
     XCTAssertEqual(rows.count, 4)
 
     let bottom = try XCTUnwrap(rows.last)
+    // 3.2.43：空格左侧加 AI 键，空格右侧仍是地球键。
     XCTAssertEqual(bottom, [
       .keyboardType(.numericNineGrid),
       .keyboardType(.classifySymbolic),
+      .aiPolish,
       .space,
       .keyboardType(.alphabetic(.lowercased)),
     ])
@@ -77,8 +79,8 @@ final class NineGridGlobeKeyTest: XCTestCase {
   func testLiquidGlassNineGridBottomRowWidthsLeaveRoomForSpace() throws {
     let provider = ChineseNineGridLayoutProvider()
     let cases: [(InterfaceOrientation, CGFloat, CGFloat)] = [
-      (.portrait, 0.165, 0.41),
-      (.landscape, 0.135, 0.47),
+      (.portrait, 0.165, 0.28),
+      (.landscape, 0.135, 0.34),
     ]
     for (orientation, expectedSmallWidth, expectedSpaceWidth) in cases {
       let context = makeContext(liquidGlass: true, orientation: orientation)
@@ -88,9 +90,9 @@ final class NineGridGlobeKeyTest: XCTestCase {
       XCTAssertEqual(lowerSystem, 0.13, accuracy: 0.0001)
 
       // 与 ChineseNineGridKeyboard 的约束口径一致：底行固定宽 =
-      // 123（small）+ #+=（lowerSystem）+ 地球（lowerSystem）+ 右列回车（small），
+      // 123（small）+ #+=（lowerSystem）+ AI（lowerSystem）+ 地球（lowerSystem）+ 右列回车（small），
       // 空格键不设固定宽、吃掉剩余宽度；合计 1.0，不溢出。
-      let fixedWidth = small + lowerSystem + lowerSystem + small
+      let fixedWidth = small + lowerSystem + lowerSystem + lowerSystem + small
       XCTAssertLessThan(fixedWidth, 1)
       XCTAssertEqual(1 - fixedWidth, expectedSpaceWidth, accuracy: 0.0001)
     }

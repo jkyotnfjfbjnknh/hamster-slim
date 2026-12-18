@@ -173,6 +173,7 @@ public extension KeyboardAction {
     case .returnLastKeyboard: return { $0?.returnLastKeyboard() }
     case .cleanSpellingArea: return { $0?.resetInputEngine() }
     case .delimiter: return { $0?.insertText("'") }
+    case .aiPolish: return { ($0 as? KeyboardInputViewController)?.performAIPolishRequest() }
     default: return nil
     }
   }
@@ -246,6 +247,7 @@ public extension KeyboardAction {
     case .returnLastKeyboard: return { $0?.returnLastKeyboard() }
     case .cleanSpellingArea: return { $0?.resetInputEngine() }
     case .delimiter: return { $0?.insertText("'") }
+    case .aiPolish: return { ($0 as? KeyboardInputViewController)?.performAIPolishRequest() }
     default: return nil
     }
   }
