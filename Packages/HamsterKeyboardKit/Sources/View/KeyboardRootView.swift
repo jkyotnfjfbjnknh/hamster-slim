@@ -387,7 +387,7 @@ class KeyboardRootView: NibLessView {
 
   private func updateAIPolishOverlay(_ phase: AIPolishPhase) {
     switch phase {
-    case .result(_, let polished):
+    case .result(_, let polished, _):
       if aiPolishResultView.superview == nil {
         addSubview(aiPolishResultView)
         NSLayoutConstraint.activate([

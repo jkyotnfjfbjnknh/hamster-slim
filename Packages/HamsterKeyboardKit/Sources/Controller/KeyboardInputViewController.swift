@@ -774,20 +774,23 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   private var lastDoubaoHasText: Bool?
 
-  // MARK: - AI 润色（3.2.43，3.2.44 扩展取文）
+  // MARK: - AI 润色（3.2.43，3.2.44 扩展取文，3.2.45 选区优先）
 
   private var aiPolishCaptureSerial = 0
   private var aiPolishCaptureInFlight = false
   private var isAIPolishCapturingContext: Bool { aiPolishCaptureInFlight }
 
   /// 文本/选区/按键动作后刷新 AI 键可用状态（下一轮主线程读代理最新文本）。
+  /// 3.2.45: 一并读 selectedText，有选区时按选区长度判定启用。
   func refreshAIPolishStateSoon() {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
+      let proxy = self.textDocumentProxy
       self.keyboardContext.aiPolishStore.refreshAvailability(
         hasFullAccess: self.hasFullAccess,
-        before: self.textDocumentProxy.documentContextBeforeInput,
-        after: self.textDocumentProxy.documentContextAfterInput)
+        before: proxy.documentContextBeforeInput,
+        after: proxy.documentContextAfterInput,
+        selectedText: proxy.selectedText)
     }
   }
 
@@ -886,13 +889,22 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     step()
   }
 
-  /// 点击 AI 键：取光标前可见文本（必要时向左扩展跨句取文）送 Workers。
+  /// 点击 AI 键：有选区优先润色选区（直读 selectedText，绝不向左扩展取文），
+  /// 无选区时取光标前可见文本（必要时向左扩展跨句取文）送 Workers。
   func performAIPolishRequest() {
     let store = keyboardContext.aiPolishStore
     guard !aiPolishCaptureInFlight else { return }
+    let selection = textDocumentProxy.selectedText ?? ""
+    switch AIPolishLogic.target(forSelectedText: selection) {
+    case .selection:
+      performAIPolishSelectionRequest(selection: selection, store: store)
+      return
+    case .full:
+      break
+    }
     let before = textDocumentProxy.documentContextBeforeInput ?? ""
     let after = textDocumentProxy.documentContextAfterInput ?? ""
-    store.refreshAvailability(hasFullAccess: hasFullAccess, before: before, after: after)
+    store.refreshAvailability(hasFullAccess: hasFullAccess, before: before, after: after, selectedText: nil)
     guard store.isEnabled else { return }
     guard let url = AIPolishConfig.workersURL() else {
       store.showNotice("请先在主 App 设置 AI 润色地址")
@@ -907,21 +919,51 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       guard let self else { return }
       guard case .idle = store.phase else { return }
       let currentAfter = self.textDocumentProxy.documentContextAfterInput ?? ""
-      store.refreshAvailability(hasFullAccess: self.hasFullAccess, before: captured, after: currentAfter)
+      store.refreshAvailability(
+        hasFullAccess: self.hasFullAccess,
+        before: captured,
+        after: currentAfter,
+        selectedText: nil)
       guard store.isEnabled else { return }
       guard !captured.isEmpty else {
         store.showNotice("光标前没有可润色的文字")
         return
       }
-      store.request(original: captured, url: url, token: token)
+      store.request(original: captured, url: url, token: token, target: .full)
     }
   }
 
-  /// 结果态「替换」：用同一套扩展取文重新读当前光标前文，与发送时原文完全一致才替换，
-  /// 替换范围（original.count）与扩展取文范围严格一致，避免只删最后一句或删错范围。
+  /// 3.2.45: 选区模式请求：原文就是 selectedText 本身，不移动光标、不读前后文。
+  /// 超过 2000 字明确拒绝，不截断（替换范围必须与发送原文严格一致）。
+  private func performAIPolishSelectionRequest(selection: String, store: AIPolishStore) {
+    store.refreshAvailability(
+      hasFullAccess: hasFullAccess,
+      before: nil,
+      after: nil,
+      selectedText: selection)
+    guard store.isEnabled else { return }
+    guard let url = AIPolishConfig.workersURL() else {
+      store.showNotice("请先在主 App 设置 AI 润色地址")
+      return
+    }
+    guard AIPolishLogic.isSelectionWithinLimit(selection) else {
+      store.showNotice("选区超过 \(AIPolishLogic.maximumContextLength) 字，无法润色")
+      return
+    }
+    let token = AIPolishConfig.token()
+    store.request(original: selection, url: url, token: token, target: .selection)
+  }
+
+  /// 结果态「替换」：按结果态记录的模式分支。
+  /// 全文模式用同一套扩展取文重新读当前光标前文，与发送时原文完全一致才替换；
+  /// 选区模式重读 selectedText 与原文全等才 insertText 覆盖选区，否则放弃（不回退全文）。
   func applyAIPolishReplacement() {
     let store = keyboardContext.aiPolishStore
     guard store.isShowingResult, !aiPolishCaptureInFlight else { return }
+    if store.resultTarget == .selection {
+      applyAIPolishSelectionReplacement(store: store)
+      return
+    }
     captureExtendedContextBeforeCursor { [weak self] current in
       guard let self else { return }
       if let replacement = store.replacement(currentBeforeInput: current) {
@@ -934,6 +976,21 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         store.abandonReplacement(notice: "原文已变化，已放弃替换")
         self.refreshAIPolishStateSoon()
       }
+    }
+  }
+
+  /// 3.2.45: 选区模式替换：重读选区与原文全等才直接 insertText（覆盖选区，不做 deleteBackward）。
+  /// 选区变化/清空则放弃并提示，绝不回退到全文模式。
+  private func applyAIPolishSelectionReplacement(store: AIPolishStore) {
+    let currentSelection = textDocumentProxy.selectedText
+    if let replacement = store.replacement(currentSelection: currentSelection) {
+      textDocumentProxy.insertText(replacement.polished)
+      store.finishReplacement()
+      scheduleEnglishSuggestionsRefresh()
+      refreshAIPolishStateSoon()
+    } else if store.isShowingResult {
+      store.abandonReplacement(notice: "原文已变化，已放弃替换")
+      refreshAIPolishStateSoon()
     }
   }
 

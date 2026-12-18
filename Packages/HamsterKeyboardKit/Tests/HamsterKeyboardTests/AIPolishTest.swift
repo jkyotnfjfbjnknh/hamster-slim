@@ -78,8 +78,8 @@ final class AIPolishTest: XCTestCase {
     XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: false, url: url, before: text, after: nil), "完全访问未开不可用")
     XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: nil, before: text, after: nil), "地址未填/非法不可用")
     XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: "短", after: nil), "可见字符数不足不可用")
-    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil, phase: .requesting(original: text)), "请求中不可用")
-    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil, phase: .result(original: text, polished: "润色")), "结果态不可用")
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil, phase: .requesting(original: text, target: .full)), "请求中不可用")
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: text, after: nil, phase: .result(original: text, polished: "润色", target: .full)), "结果态不可用")
   }
 
   // MARK: - 协议
@@ -147,18 +147,18 @@ final class AIPolishTest: XCTestCase {
     XCTAssertFalse(machine.beginRequest(original: ""), "空原文不发请求")
 
     XCTAssertTrue(machine.beginRequest(original: "原文"))
-    XCTAssertEqual(machine.phase, .requesting(original: "原文"))
+    XCTAssertEqual(machine.phase, .requesting(original: "原文", target: .full))
     XCTAssertFalse(machine.beginRequest(original: "另一段"), "请求中不能重复发")
     let retriedWhileRequesting = machine.retry()
     XCTAssertNil(retriedWhileRequesting, "请求中不能重新润色")
 
     XCTAssertTrue(machine.receiveResult(polished: " 结果 "))
-    XCTAssertEqual(machine.phase, .result(original: "原文", polished: "结果"))
+    XCTAssertEqual(machine.phase, .result(original: "原文", polished: "结果", target: .full))
     XCTAssertTrue(machine.isShowingResult)
 
     // 重新润色：对原文重发，不是对结果
     XCTAssertEqual(machine.retry(), "原文")
-    XCTAssertEqual(machine.phase, .requesting(original: "原文"))
+    XCTAssertEqual(machine.phase, .requesting(original: "原文", target: .full))
 
     XCTAssertTrue(machine.fail())
     XCTAssertEqual(machine.phase, .idle)
@@ -205,13 +205,13 @@ final class AIPolishTest: XCTestCase {
       if case .result = phase { exp.fulfill() }
     }
     XCTAssertTrue(store.request(original: original, url: url))
-    XCTAssertEqual(store.phase, .requesting(original: original))
+    XCTAssertEqual(store.phase, .requesting(original: original, target: .full))
     XCTAssertFalse(store.isEnabled, "请求中 AI 键变灰")
     XCTAssertEqual(store.notice, "正在润色…")
     wait(for: [exp], timeout: 2)
     token?.cancel()
 
-    XCTAssertEqual(store.phase, .result(original: original, polished: "润色后的文本"))
+    XCTAssertEqual(store.phase, .result(original: original, polished: "润色后的文本", target: .full))
     XCTAssertFalse(store.isEnabled, "结果态按键区被结果面板占据")
     XCTAssertNil(store.notice)
     XCTAssertEqual(stub.requests.count, 1)
@@ -221,7 +221,7 @@ final class AIPolishTest: XCTestCase {
     // 重新润色：重发原文
     exp = expectation(description: "retry result")
     token = store.$phase.dropFirst().sink { phase in
-      if case .result(_, let polished) = phase, polished == "再次润色" { exp.fulfill() }
+      if case .result(_, let polished, _) = phase, polished == "再次润色" { exp.fulfill() }
     }
     XCTAssertTrue(store.retry())
     wait(for: [exp], timeout: 2)
@@ -229,7 +229,7 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(stub.requests.count, 2)
     let secondBody = try XCTUnwrap(stub.requests.last?.httpBody)
     XCTAssertEqual(try JSONDecoder().decode(AIPolishRequestPayload.self, from: secondBody).text, original)
-    XCTAssertEqual(store.phase, .result(original: original, polished: "再次润色"))
+    XCTAssertEqual(store.phase, .result(original: original, polished: "再次润色", target: .full))
 
     store.finishReplacement()
     XCTAssertEqual(store.phase, .idle)
@@ -375,6 +375,156 @@ final class AIPolishTest: XCTestCase {
       machine.replacement(currentBeforeInput: original),
       AIPolishReplacement(original: original, polished: "润色结果。"))
     XCTAssertEqual(machine.replacement(currentBeforeInput: original)?.original.count, original.count)
+  }
+
+  // MARK: - 3.2.45 选区优先
+
+  func testEligibilityUsesSelectionLengthWhenSelected() {
+    let ten = String(repeating: "选", count: 10)
+    let eleven = String(repeating: "选", count: 11)
+    let longFullText = String(repeating: "全", count: 50)
+
+    // 有选区：只看选区长度，与全文长度无关
+    XCTAssertFalse(
+      AIPolishLogic.isEligibleText(before: longFullText, after: longFullText, selectedText: ten),
+      "选区正好 10 字不可用，即使全文很长")
+    XCTAssertTrue(
+      AIPolishLogic.isEligibleText(before: nil, after: nil, selectedText: eleven),
+      "选区超过 10 字可用，即使没有前后文")
+    XCTAssertFalse(
+      AIPolishLogic.isEligibleText(before: longFullText, after: nil, selectedText: "短"),
+      "选区短于阈值时不得回退到全文长度判定")
+
+    // 无选区（nil / 空串）：沿用全文长度判定
+    XCTAssertTrue(AIPolishLogic.isEligibleText(before: eleven, after: nil, selectedText: nil))
+    XCTAssertTrue(AIPolishLogic.isEligibleText(before: eleven, after: nil, selectedText: ""))
+    XCTAssertFalse(AIPolishLogic.isEligibleText(before: ten, after: nil, selectedText: ""))
+
+    // isEnabled 同步按选区口径
+    let url = URL(string: "https://example.workers.dev")!
+    XCTAssertTrue(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: nil, after: nil, selectedText: eleven))
+    XCTAssertFalse(AIPolishLogic.isEnabled(hasFullAccess: true, url: url, before: longFullText, after: nil, selectedText: ten))
+    XCTAssertFalse(
+      AIPolishLogic.isEnabled(hasFullAccess: false, url: url, before: nil, after: nil, selectedText: eleven),
+      "选区模式下仍要求完全访问")
+  }
+
+  func testSelectionTargetAndLengthLimit() {
+    XCTAssertEqual(AIPolishLogic.target(forSelectedText: nil), .full)
+    XCTAssertEqual(AIPolishLogic.target(forSelectedText: ""), .full)
+    XCTAssertEqual(AIPolishLogic.target(forSelectedText: "选中的字"), .selection)
+
+    let atLimit = String(repeating: "字", count: AIPolishLogic.maximumContextLength)
+    let overLimit = atLimit + "多"
+    XCTAssertTrue(AIPolishLogic.isSelectionWithinLimit(atLimit), "正好 2000 字允许")
+    XCTAssertFalse(AIPolishLogic.isSelectionWithinLimit(overLimit), "超过 2000 字拒绝，不截断")
+    XCTAssertEqual(AIPolishLogic.maximumContextLength, 2000)
+    // 按 Character 计数：emoji 算 1 个
+    let emojiSelection = String(repeating: "😀", count: 2000)
+    XCTAssertTrue(AIPolishLogic.isSelectionWithinLimit(emojiSelection))
+    XCTAssertFalse(AIPolishLogic.isSelectionWithinLimit(emojiSelection + "😀"))
+  }
+
+  func testStateMachineSelectionTargetReplacementValidation() {
+    var machine = AIPolishStateMachine()
+    let original = "选中的一段需要润色的文字"
+    XCTAssertTrue(machine.beginRequest(original: original, target: .selection))
+    XCTAssertEqual(machine.phase, .requesting(original: original, target: .selection))
+    XCTAssertTrue(machine.receiveResult(polished: "润色后的选区"))
+    XCTAssertEqual(machine.phase, .result(original: original, polished: "润色后的选区", target: .selection))
+    XCTAssertEqual(machine.resultTarget, .selection)
+
+    // 选区模式只认选区重读：全等才替换
+    XCTAssertEqual(
+      machine.replacement(currentSelection: original),
+      AIPolishReplacement(original: original, polished: "润色后的选区"))
+    XCTAssertNil(machine.replacement(currentSelection: original + "改"), "选区变化必须放弃")
+    XCTAssertNil(machine.replacement(currentSelection: ""), "选区清空必须放弃")
+    XCTAssertNil(machine.replacement(currentSelection: nil), "选区为 nil 必须放弃")
+    XCTAssertNil(
+      machine.replacement(currentBeforeInput: original),
+      "选区模式不得用光标前文校验，也不得回退全文替换")
+
+    // 重新润色：重发原文且保留选区模式
+    XCTAssertEqual(machine.retry(), original)
+    XCTAssertEqual(machine.phase, .requesting(original: original, target: .selection))
+    XCTAssertTrue(machine.receiveResult(polished: "再次润色"))
+    XCTAssertEqual(machine.resultTarget, .selection)
+    XCTAssertTrue(machine.finishReplacement())
+    XCTAssertEqual(machine.phase, .idle)
+    XCTAssertNil(machine.resultTarget)
+  }
+
+  func testStateMachineFullTargetRejectsSelectionReplacement() {
+    var machine = AIPolishStateMachine()
+    let original = "全文模式下的原文"
+    XCTAssertTrue(machine.beginRequest(original: original))
+    XCTAssertEqual(machine.phase, .requesting(original: original, target: .full))
+    XCTAssertTrue(machine.receiveResult(polished: "润色结果"))
+    XCTAssertEqual(machine.resultTarget, .full)
+    XCTAssertNil(machine.replacement(currentSelection: original), "全文模式不得走选区校验")
+    XCTAssertNotNil(machine.replacement(currentBeforeInput: original))
+  }
+
+  func testStoreSelectionRequestRetryAndReplacement() throws {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let url = try XCTUnwrap(AIPolishConfig.workersURL(from: defaults))
+    let stub = StubAIPolishTransport()
+    stub.results = [
+      .success((Data("{\"result\":\"选区润色\"}".utf8), httpResponse(status: 200))),
+      .success((Data("{\"result\":\"选区再润色\"}".utf8), httpResponse(status: 200))),
+    ]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let fullText = String(repeating: "全", count: 50)
+    let selection = "选中的这一段文字需要润色"
+
+    // 全文很长但选区只有 5 字：AI 键不可用（按选区长度判定）
+    store.refreshAvailability(hasFullAccess: true, before: fullText, after: nil, selectedText: "五个字选区")
+    XCTAssertFalse(store.isEnabled, "有选区时按选区长度判定启用")
+
+    store.refreshAvailability(hasFullAccess: true, before: fullText, after: nil, selectedText: selection)
+    XCTAssertTrue(store.isEnabled)
+
+    var exp = expectation(description: "selection result")
+    var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
+      if case .result = phase { exp.fulfill() }
+    }
+    XCTAssertTrue(store.request(original: selection, url: url, token: nil, target: .selection))
+    XCTAssertEqual(store.phase, .requesting(original: selection, target: .selection))
+    XCTAssertEqual(store.resultTarget, nil)
+    XCTAssertFalse(store.isEnabled, "请求中 AI 键变灰")
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+
+    XCTAssertEqual(store.phase, .result(original: selection, polished: "选区润色", target: .selection))
+    XCTAssertEqual(store.resultTarget, .selection)
+    // 请求体只发选区原文，不混入全文
+    let firstBody = try XCTUnwrap(stub.requests.first?.httpBody)
+    XCTAssertEqual(try JSONDecoder().decode(AIPolishRequestPayload.self, from: firstBody).text, selection)
+
+    // 替换校验只认选区
+    XCTAssertNil(store.replacement(currentBeforeInput: selection), "选区模式不得用全文校验")
+    XCTAssertNil(store.replacement(currentSelection: nil), "选区清空必须放弃")
+    XCTAssertNil(store.replacement(currentSelection: selection + "改"), "选区变化必须放弃")
+    XCTAssertEqual(store.replacement(currentSelection: selection)?.polished, "选区润色")
+
+    // 重新润色：仍发选区原文、保留选区模式
+    exp = expectation(description: "selection retry")
+    token = store.$phase.dropFirst().sink { phase in
+      if case .result(_, let polished, _) = phase, polished == "选区再润色" { exp.fulfill() }
+    }
+    XCTAssertTrue(store.retry())
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+    XCTAssertEqual(stub.requests.count, 2)
+    let secondBody = try XCTUnwrap(stub.requests.last?.httpBody)
+    XCTAssertEqual(try JSONDecoder().decode(AIPolishRequestPayload.self, from: secondBody).text, selection)
+    XCTAssertEqual(store.phase, .result(original: selection, polished: "选区再润色", target: .selection))
+
+    store.finishReplacement()
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertTrue(store.isEnabled, "替换完成后选区仍在且条件满足则恢复可用")
   }
 
   // MARK: - 布局与样式

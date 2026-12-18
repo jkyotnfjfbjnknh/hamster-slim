@@ -17,6 +17,7 @@ public final class AIPolishStore: ObservableObject {
   /// 当前阶段（idle / requesting / result）。
   @Published public private(set) var phase: AIPolishPhase = .idle
   /// AI 键当前是否可用（可见字符数 > 10、完全访问已开、地址合法、非请求中/结果态）。
+  /// 3.2.45: 有选区时按选区长度判定，无选区按全文长度判定。
   @Published public private(set) var isEnabled: Bool = false
   /// 可见提示（正在润色 / 失败原因 / 放弃替换原因），nil 表示无提示。
   @Published public var notice: String?
@@ -31,6 +32,7 @@ public final class AIPolishStore: ObservableObject {
   private var lastHasFullAccess = false
   private var lastBefore: String?
   private var lastAfter: String?
+  private var lastSelectedText: String?
   private var lastURL: URL?
   private var lastToken: String?
 
@@ -45,13 +47,22 @@ public final class AIPolishStore: ObservableObject {
 
   public var isShowingResult: Bool { machine.isShowingResult }
 
+  /// 3.2.45: 当前结果态对应的润色对象（selection / full），非结果态为 nil。
+  public var resultTarget: AIPolishTarget? { machine.resultTarget }
+
   // MARK: - 可用性
 
   /// 文本/选区变化、键盘出现时调用：记下最新上下文并重算 AI 键是否可用。
-  public func refreshAvailability(hasFullAccess: Bool, before: String?, after: String?) {
+  public func refreshAvailability(
+    hasFullAccess: Bool,
+    before: String?,
+    after: String?,
+    selectedText: String? = nil
+  ) {
     lastHasFullAccess = hasFullAccess
     lastBefore = before
     lastAfter = after
+    lastSelectedText = selectedText
     recomputeAvailability()
   }
 
@@ -62,6 +73,7 @@ public final class AIPolishStore: ObservableObject {
       url: url,
       before: lastBefore,
       after: lastAfter,
+      selectedText: lastSelectedText,
       phase: machine.phase
     )
     if isEnabled != enabled { isEnabled = enabled }
@@ -76,9 +88,14 @@ public final class AIPolishStore: ObservableObject {
 
   /// 发送润色请求（仅 idle 且原文非空时生效）。返回是否真的发出。
   @discardableResult
-  public func request(original: String, url: URL, token: String? = nil) -> Bool {
+  public func request(
+    original: String,
+    url: URL,
+    token: String? = nil,
+    target: AIPolishTarget = .full
+  ) -> Bool {
     guard isEnabled else { return false }
-    guard machine.beginRequest(original: original) else { return false }
+    guard machine.beginRequest(original: original, target: target) else { return false }
     lastURL = url
     lastToken = token
     noticeSerial += 1
@@ -159,8 +176,15 @@ public final class AIPolishStore: ObservableObject {
   // MARK: - 结果操作
 
   /// 当前结果态下按最新光标前文校验替换条件；原文变了返回 nil。
+  /// 选区模式一律返回 nil（选区模式走 replacement(currentSelection:)）。
   public func replacement(currentBeforeInput: String?) -> AIPolishReplacement? {
     machine.replacement(currentBeforeInput: currentBeforeInput)
+  }
+
+  /// 3.2.45: 选区模式结果态下按最新选区校验替换条件；选区变化/清空返回 nil。
+  /// 全文模式一律返回 nil。
+  public func replacement(currentSelection: String?) -> AIPolishReplacement? {
+    machine.replacement(currentSelection: currentSelection)
   }
 
   /// 替换完成，恢复按键区并重算可用性。
