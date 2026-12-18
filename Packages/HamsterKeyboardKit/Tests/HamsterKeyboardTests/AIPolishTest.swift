@@ -350,7 +350,7 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(state.captured, "第三句。")
     state.recordAppliedMove(offset: 4)
     XCTAssertTrue(state.acceptEarlierContext("第二句。"))
-    XCTAssertEqual(state.captured, "二句。第三句。", "取末尾 6 个 Character")
+    XCTAssertEqual(state.captured, "句。第三句。", "取末尾 6 个 Character")
     XCTAssertNil(state.nextBackwardOffset, "达到上限后不再移动光标")
     XCTAssertEqual(state.restoreOffset, 4, "回移量按实际移动记录，不按截断后的长度")
   }
