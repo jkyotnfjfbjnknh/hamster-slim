@@ -51,7 +51,6 @@ final class AIPolishResultView: UIView {
     backgroundColor = .systemBackground
     isUserInteractionEnabled = true
     constructViewHierarchy()
-    activateViewConstraints()
   }
 
   @available(*, unavailable)

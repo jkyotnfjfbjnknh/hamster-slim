@@ -12,7 +12,7 @@
 import Foundation
 import HamsterKit
 
-public struct AIPolishRequestPayload: Encodable, Equatable {
+public struct AIPolishRequestPayload: Codable, Equatable {
   public let text: String
 
   public init(text: String) {
