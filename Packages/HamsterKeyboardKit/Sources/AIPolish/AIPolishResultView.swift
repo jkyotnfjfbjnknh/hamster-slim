@@ -30,6 +30,15 @@ final class AIPolishResultView: UIView {
     view.translatesAutoresizingMaskIntoConstraints = false
     view.alwaysBounceVertical = true
     view.showsVerticalScrollIndicator = true
+    view.contentInsetAdjustmentBehavior = .never
+    // 3.2.44: iOS 26+ 的 scroll edge effect 会在滚动区顶部叠一层模糊/渐变，
+    // 把结果第一行盖住；结果文字必须完整可读，四边全部关掉（同候选栏 3.2.27 修法）。
+    if #available(iOS 26.0, *) {
+      view.topEdgeEffect.isHidden = true
+      view.bottomEdgeEffect.isHidden = true
+      view.leftEdgeEffect.isHidden = true
+      view.rightEdgeEffect.isHidden = true
+    }
     return view
   }()
 
@@ -97,7 +106,7 @@ final class AIPolishResultView: UIView {
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
       scrollView.bottomAnchor.constraint(equalTo: stack.topAnchor, constant: -10),
 
-      resultLabel.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 0),
+      resultLabel.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 2),
       resultLabel.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: 0),
       resultLabel.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
       resultLabel.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),

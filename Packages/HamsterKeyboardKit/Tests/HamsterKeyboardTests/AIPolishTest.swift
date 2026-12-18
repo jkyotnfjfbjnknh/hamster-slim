@@ -305,6 +305,78 @@ final class AIPolishTest: XCTestCase {
     XCTAssertTrue(store.isEnabled)
   }
 
+  // MARK: - 3.2.44 扩展取文范围
+
+  func testBackwardCaptureJoinsMultipleSentencesAndRestoresCursor() {
+    // 模拟宿主只返回最后一句：每向左移动当前可见块长度，就读到前一句。
+    var state = AIPolishBackwardCaptureState(initialBefore: "第三句。")
+    XCTAssertEqual(state.captured, "第三句。")
+    XCTAssertEqual(state.nextBackwardOffset, 4)
+
+    let firstOffset = state.nextBackwardOffset!
+    state.recordAppliedMove(offset: firstOffset)
+    XCTAssertTrue(state.acceptEarlierContext("第二句。"))
+    XCTAssertEqual(state.captured, "第二句。第三句。")
+    XCTAssertEqual(state.nextBackwardOffset, 4)
+
+    let secondOffset = state.nextBackwardOffset!
+    state.recordAppliedMove(offset: secondOffset)
+    XCTAssertTrue(state.acceptEarlierContext("第一句。"))
+    XCTAssertEqual(state.captured, "第一句。第二句。第三句。")
+    XCTAssertEqual(state.nextBackwardOffset, 4)
+    XCTAssertEqual(state.restoreOffset, 8)
+
+    // 已到文档开头：earlier 为空，不再接受，回移量保持累计值。
+    XCTAssertFalse(state.acceptEarlierContext(""))
+    XCTAssertEqual(state.captured, "第一句。第二句。第三句。")
+    XCTAssertEqual(state.restoreOffset, 8)
+  }
+
+  func testBackwardCaptureHandlesFullContextWithoutMoving() {
+    // 宿主本来就把整段前文都给全了：初始长度已达上限或整段作为一块，不额外重复。
+    var state = AIPolishBackwardCaptureState(initialBefore: "第一句。第二句。", maxLength: 20)
+    XCTAssertEqual(state.captured, "第一句。第二句。")
+    let offset = state.nextBackwardOffset!
+    XCTAssertEqual(offset, 8)
+    state.recordAppliedMove(offset: offset)
+    XCTAssertFalse(state.acceptEarlierContext(""), "移到文档开头读不到前文即停止")
+    XCTAssertEqual(state.captured, "第一句。第二句。")
+    XCTAssertEqual(state.restoreOffset, 8)
+  }
+
+  func testBackwardCaptureCapsAtMaximumSuffixAndKeepsRestoreDistance() {
+    // 超过上限时只保留离光标最近的末尾部分，替换范围与 captured 一致。
+    var state = AIPolishBackwardCaptureState(initialBefore: "第三句。", maxLength: 6)
+    XCTAssertEqual(state.captured, "第三句。")
+    state.recordAppliedMove(offset: 4)
+    XCTAssertTrue(state.acceptEarlierContext("第二句。"))
+    XCTAssertEqual(state.captured, "二句。第三句。", "取末尾 6 个 Character")
+    XCTAssertNil(state.nextBackwardOffset, "达到上限后不再移动光标")
+    XCTAssertEqual(state.restoreOffset, 4, "回移量按实际移动记录，不按截断后的长度")
+  }
+
+  func testBackwardCaptureInitialOverLimitDoesNotMove() {
+    let state = AIPolishBackwardCaptureState(initialBefore: "一二三四五六七八九十", maxLength: 5)
+    XCTAssertEqual(state.captured, "六七八九十")
+    XCTAssertNil(state.nextBackwardOffset)
+    XCTAssertEqual(state.restoreOffset, 0)
+    XCTAssertEqual(AIPolishLogic.suffixLimited("abcdef", maxLength: 0), "")
+    XCTAssertEqual(AIPolishLogic.suffixLimited("abcdef", maxLength: 10), "abcdef")
+  }
+
+  func testReplacementUsesFullCapturedRangeNotOnlyLastSentence() {
+    // 替换校验必须拿扩展取文后的完整原文；只看最后一句不能通过。
+    var machine = AIPolishStateMachine()
+    let original = "第一句需要润色。第二句也需要润色。"
+    XCTAssertTrue(machine.beginRequest(original: original))
+    XCTAssertTrue(machine.receiveResult(polished: "润色结果。"))
+    XCTAssertNil(machine.replacement(currentBeforeInput: "第二句也需要润色。"), "只看最后一句不得通过校验")
+    XCTAssertEqual(
+      machine.replacement(currentBeforeInput: original),
+      AIPolishReplacement(original: original, polished: "润色结果。"))
+    XCTAssertEqual(machine.replacement(currentBeforeInput: original)?.original.count, original.count)
+  }
+
   // MARK: - 布局与样式
 
   func testLiquidGlassNineGridBottomRowHasAILeftOfSpace() {

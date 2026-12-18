@@ -91,6 +91,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 3.2.44: 让进行中的扩展取文完成光标回移，但不再触发后续请求。
+    aiPolishCaptureSerial += 1
     // 3.2.43: 键盘收起时取消在途 AI 请求并复位结果态，避免残留。
     keyboardContext.aiPolishStore.cancel()
     // 3.2.39: 键盘消失时记住当前布局，下次弹出恢复（豆包分支不碰）。
@@ -662,12 +664,16 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 当文档中的选择即将发生变化时，通知输入委托。
   override open func selectionWillChange(_ textInput: UITextInput?) {
     super.selectionWillChange(textInput)
+    // 3.2.44: AI 扩展取文期间的光标移动是内部探测，不重置自动补全状态。
+    if isAIPolishCapturingContext { return }
     resetAutocomplete()
   }
 
   /// 当文档中的选择发生变化时，通知输入委托。
   override open func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
+    // 3.2.44: AI 扩展取文/替换校验期间的光标移动是内部探测，不触发清联想/重播种等副作用。
+    if isAIPolishCapturingContext { return }
     resetAutocomplete()
     // 3.2.18: 光标移动后英文联想清空（下一次文本变化时按新位置重算）。
     keyboardContext.englishSuggestionStore.clear()
@@ -768,7 +774,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   private var lastDoubaoHasText: Bool?
 
-  // MARK: - AI 润色（3.2.43）
+  // MARK: - AI 润色（3.2.43，3.2.44 扩展取文）
+
+  private var aiPolishCaptureSerial = 0
+  private var aiPolishCaptureInFlight = false
+  private var isAIPolishCapturingContext: Bool { aiPolishCaptureInFlight }
 
   /// 文本/选区/按键动作后刷新 AI 键可用状态（下一轮主线程读代理最新文本）。
   func refreshAIPolishStateSoon() {
@@ -781,9 +791,105 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     }
   }
 
-  /// 点击 AI 键：取光标前可见文本送 Workers。
+  /// 3.2.44: 部分宿主 App 的 documentContextBeforeInput 只返回光标前最后一句/段。
+  /// 这里用 adjustTextPosition 向左按当前可见块的长度分段移动，读取更早的前文，
+  /// 再把光标原路移回。期间用 `isAIPolishCapturingContext` 抑制 selectionDidChange 副作用；
+  /// 宿主不响应移动时立即停止且不累计回移量，避免把光标移错位置。
+  private func captureExtendedContextBeforeCursor(completion: @escaping (String) -> Void) {
+    guard !aiPolishCaptureInFlight else { return }
+    let proxy = textDocumentProxy
+    let initialBefore = proxy.documentContextBeforeInput ?? ""
+    let initialAfter = proxy.documentContextAfterInput ?? ""
+    var state = AIPolishBackwardCaptureState(initialBefore: initialBefore)
+    guard state.nextBackwardOffset != nil else {
+      completion(state.captured)
+      return
+    }
+
+    aiPolishCaptureSerial += 1
+    let serial = aiPolishCaptureSerial
+    aiPolishCaptureInFlight = true
+    let maxSteps = AIPolishLogic.maximumBackwardCaptureSteps
+    let pollInterval: TimeInterval = 0.02
+    let maxPolls = 4
+    var previousAfter = initialAfter
+    var steps = 0
+
+    func finish() {
+      let restoreOffset = state.restoreOffset
+      if restoreOffset > 0 {
+        proxy.adjustTextPosition(byCharacterOffset: restoreOffset)
+      }
+      var restorePolls = 0
+      func waitForRestore() {
+        let restored = (proxy.documentContextBeforeInput ?? "") == initialBefore
+        if !restored && restorePolls < maxPolls {
+          restorePolls += 1
+          DispatchQueue.main.asyncAfter(deadline: .now() + pollInterval) { waitForRestore() }
+          return
+        }
+        DispatchQueue.main.async {
+          let isCurrent = serial == self.aiPolishCaptureSerial
+          if self.aiPolishCaptureInFlight { self.aiPolishCaptureInFlight = false }
+          if isCurrent { completion(state.captured) }
+        }
+      }
+      waitForRestore()
+    }
+
+    func step() {
+      guard serial == self.aiPolishCaptureSerial else {
+        finish()
+        return
+      }
+      guard steps < maxSteps, let offset = state.nextBackwardOffset else {
+        finish()
+        return
+      }
+      let previousBefore = state.chunk
+      let previousAfterSnapshot = previousAfter
+      proxy.adjustTextPosition(byCharacterOffset: -offset)
+      steps += 1
+      var polls = 0
+      func check() {
+        guard serial == self.aiPolishCaptureSerial else {
+          finish()
+          return
+        }
+        let newBefore = proxy.documentContextBeforeInput ?? ""
+        let newAfter = proxy.documentContextAfterInput ?? ""
+        let changed = newBefore != previousBefore || newAfter != previousAfterSnapshot
+        if !changed && polls < maxPolls {
+          polls += 1
+          DispatchQueue.main.asyncAfter(deadline: .now() + pollInterval) { check() }
+          return
+        }
+        guard changed else {
+          // 宿主没有响应这次光标移动，不把这次 offset 算进回移量。
+          finish()
+          return
+        }
+        state.recordAppliedMove(offset: offset)
+        guard !newBefore.isEmpty else {
+          finish()
+          return
+        }
+        previousAfter = newAfter
+        guard state.acceptEarlierContext(newBefore) else {
+          finish()
+          return
+        }
+        step()
+      }
+      check()
+    }
+    step()
+  }
+
+  /// 点击 AI 键：取光标前可见文本（必要时向左扩展跨句取文）送 Workers。
   func performAIPolishRequest() {
     let store = keyboardContext.aiPolishStore
+    guard !aiPolishCaptureInFlight else { return }
     let before = textDocumentProxy.documentContextBeforeInput ?? ""
     let after = textDocumentProxy.documentContextAfterInput ?? ""
     store.refreshAvailability(hasFullAccess: hasFullAccess, before: before, after: after)
@@ -796,24 +902,38 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       store.showNotice("光标前没有可润色的文字")
       return
     }
-    store.request(original: before, url: url, token: AIPolishConfig.token())
+    let token = AIPolishConfig.token()
+    captureExtendedContextBeforeCursor { [weak self] captured in
+      guard let self else { return }
+      guard case .idle = store.phase else { return }
+      let currentAfter = self.textDocumentProxy.documentContextAfterInput ?? ""
+      store.refreshAvailability(hasFullAccess: self.hasFullAccess, before: captured, after: currentAfter)
+      guard store.isEnabled else { return }
+      guard !captured.isEmpty else {
+        store.showNotice("光标前没有可润色的文字")
+        return
+      }
+      store.request(original: captured, url: url, token: token)
+    }
   }
 
-  /// 结果态「替换」：校验原文未变后删光标前可见文本并插入润色结果。
+  /// 结果态「替换」：用同一套扩展取文重新读当前光标前文，与发送时原文完全一致才替换，
+  /// 替换范围（original.count）与扩展取文范围严格一致，避免只删最后一句或删错范围。
   func applyAIPolishReplacement() {
     let store = keyboardContext.aiPolishStore
-    let current = textDocumentProxy.documentContextBeforeInput ?? ""
-    if let replacement = store.replacement(currentBeforeInput: current) {
-      for _ in 0 ..< replacement.original.count {
-        textDocumentProxy.deleteBackward()
+    guard store.isShowingResult, !aiPolishCaptureInFlight else { return }
+    captureExtendedContextBeforeCursor { [weak self] current in
+      guard let self else { return }
+      if let replacement = store.replacement(currentBeforeInput: current) {
+        self.textDocumentProxy.deleteBackward(times: replacement.original.count)
+        self.textDocumentProxy.insertText(replacement.polished)
+        store.finishReplacement()
+        self.scheduleEnglishSuggestionsRefresh()
+        self.refreshAIPolishStateSoon()
+      } else if store.isShowingResult {
+        store.abandonReplacement(notice: "原文已变化，已放弃替换")
+        self.refreshAIPolishStateSoon()
       }
-      textDocumentProxy.insertText(replacement.polished)
-      store.finishReplacement()
-      scheduleEnglishSuggestionsRefresh()
-      refreshAIPolishStateSoon()
-    } else if store.isShowingResult {
-      store.abandonReplacement(notice: "原文已变化，已放弃替换")
-      refreshAIPolishStateSoon()
     }
   }
 
