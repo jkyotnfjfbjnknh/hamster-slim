@@ -30,6 +30,12 @@ final class AIPolishCoordinator {
   var selectionChangeVersion = 0
   /// 请求代号：取消/重试/键盘消失后，旧任务晚到的回调不得覆盖新状态。
   var requestID = 0
+  /// 3.2.47/b57 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
+  var debugLogLines: [String] = []
+
+  var debugLogText: String {
+    AIPolishDebugLog.join(debugLogLines)
+  }
 
   func notifySelectionDidChange() {
     selectionChangeVersion &+= 1
@@ -81,6 +87,34 @@ extension KeyboardInputViewController {
     walk(view)
   }
 
+  // MARK: - 临时日志（3.2.47/b57，坐实后下一版移除）
+
+  private func resetAIPolishDebugLog() {
+    let coordinator = AIPolishCoordinator.shared
+    coordinator.debugLogLines = [AIPolishDebugLog.header()]
+    coordinator.panel?.setDebugLog(coordinator.debugLogText)
+  }
+
+  private func appendAIPolishDebugLog(_ line: String) {
+    let coordinator = AIPolishCoordinator.shared
+    coordinator.debugLogLines.append(line)
+    coordinator.panel?.setDebugLog(coordinator.debugLogText)
+  }
+
+  private func aiPolishCursorNote(
+    proxy: UITextDocumentProxy,
+    selectedText: String?,
+    before: String?,
+    after: String?
+  ) -> String {
+    let beforeCount = before?.count ?? -1
+    let afterCount = after?.count ?? -1
+    let selectedCount = selectedText?.count ?? -1
+    return "beforeLen=\(beforeCount) afterLen=\(afterCount) "
+      + "selectedLen=\(selectedCount) selectedIsNil=\(selectedText == nil) "
+      + "contextTotal=\(max(0, beforeCount) + max(0, afterCount))"
+  }
+
   // MARK: - 点击入口
 
   /// AI 键释放动作。不可用时直接忽略：不弹错、不出网（灰色双层拦截）。
@@ -90,8 +124,23 @@ extension KeyboardInputViewController {
     guard !coordinator.isBusy else { return }
     guard let url = AIPolishStore.workerURL else { return }
 
-    let selected = textDocumentProxy.selectedText
-    switch AIPolishRules.chooseSource(selectedText: selected) {
+    resetAIPolishDebugLog()
+    let proxy = textDocumentProxy
+    let selected = proxy.selectedText
+    let before = proxy.documentContextBeforeInput
+    let after = proxy.documentContextAfterInput
+    let source = AIPolishRules.chooseSource(selectedText: selected)
+    appendAIPolishDebugLog(AIPolishDebugLog.entry(
+      source: source == .selection ? "selection" : "fullText",
+      selectedText: selected,
+      before: before,
+      after: after,
+      cursorNote: aiPolishCursorNote(
+        proxy: proxy,
+        selectedText: selected,
+        before: before,
+        after: after)))
+    switch source {
     case .selection:
       guard let selected, !selected.isEmpty else { return }
       // 选区超 2000 字明确拒绝，不截断、不出网。
@@ -99,6 +148,9 @@ extension KeyboardInputViewController {
         coordinator.originalText = nil
         coordinator.resultText = nil
         coordinator.source = .fullText
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(
+          stage: "gate",
+          message: AIPolishRules.message(for: AIPolishError.selectionTooLong)))
         presentAIPolishPanel()
         coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.selectionTooLong))
         refreshAIPolishButtons()
@@ -141,7 +193,9 @@ extension KeyboardInputViewController {
           return true
         }
         guard stillCurrent else { return }
+        self.appendAIPolishDebugLog(AIPolishDebugLog.textEvent("sent", text: text))
         let result = try await AIPolishClient.polish(text: text, workerURL: workerURL)
+        self.appendAIPolishDebugLog(AIPolishDebugLog.textEvent("worker-result", text: result))
         await MainActor.run {
           self.finishAIPolishSuccess(result, requestID: requestID)
         }
@@ -164,6 +218,16 @@ extension KeyboardInputViewController {
     let proxy = textDocumentProxy
     let initialBefore = proxy.documentContextBeforeInput ?? ""
     let initialAfter = proxy.documentContextAfterInput ?? ""
+    let initialSelected = proxy.selectedText
+    appendAIPolishDebugLog(AIPolishDebugLog.initialSnapshot(
+      selectedText: initialSelected,
+      before: initialBefore,
+      after: initialAfter,
+      cursorNote: aiPolishCursorNote(
+        proxy: proxy,
+        selectedText: initialSelected,
+        before: initialBefore,
+        after: initialAfter)))
     var state = AIPolishCaptureState(before: initialBefore, after: initialAfter)
     let totalDeadline = Date().addingTimeInterval(AIPolishCaptureState.totalTimeout)
     var failure: Error?
@@ -171,10 +235,12 @@ extension KeyboardInputViewController {
     while state.shouldContinue {
       if Task.isCancelled {
         failure = AIPolishTextCaptureError.cancelled
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "capture", message: "cancelled"))
         break
       }
       if Date() >= totalDeadline {
         failure = AIPolishTextCaptureError.timeout
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "capture", message: "total-timeout"))
         break
       }
       let coordinator = AIPolishCoordinator.shared
@@ -193,15 +259,64 @@ extension KeyboardInputViewController {
         totalDeadline: totalDeadline)
       if !changed {
         failure = Task.isCancelled ? AIPolishTextCaptureError.cancelled : AIPolishTextCaptureError.timeout
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(
+          stage: "capture",
+          message: Task.isCancelled ? "wait-cancelled" : "wait-timeout"))
         break
       }
 
       let newBefore = proxy.documentContextBeforeInput ?? ""
       let newAfter = proxy.documentContextAfterInput ?? ""
+      let realDisplacement = AIPolishCaptureState.realDisplacement(
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requestedLeftOffset: requested)
+      let displacementRule = AIPolishDebugLog.leftDisplacementRule(
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requestedLeftOffset: requested)
+      let oldCapturedCount = state.capturedText.count
+      let oldSteps = state.steps
       let outcome = state.applyStep(
         newBefore: newBefore,
         newAfter: newAfter,
         requestedLeftOffset: requested)
+      let outcomeName: String
+      switch outcome {
+      case .advanced:
+        outcomeName = "advanced"
+      case .noMovement:
+        outcomeName = "noMovement"
+      case .inconsistent:
+        outcomeName = "inconsistent"
+      }
+      appendAIPolishDebugLog(AIPolishDebugLog.captureStep(
+        step: oldSteps + 1,
+        stepsAdvanced: state.steps,
+        requestedLeftOffset: requested,
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        realDisplacement: realDisplacement,
+        totalMoved: state.totalMoved,
+        capturedText: state.capturedText,
+        outcome: outcomeName,
+        decision: AIPolishDebugLog.captureDecision(
+          newBefore: newBefore,
+          totalMoved: state.totalMoved,
+          capturedCount: state.capturedText.count,
+          isComplete: state.isComplete,
+          stoppedByStepLimit: state.stoppedByStepLimit,
+          stoppedByCharacterLimit: state.stoppedByCharacterLimit,
+          stoppedByStuck: state.stoppedByStuck,
+          stoppedByInconsistent: state.stoppedByInconsistent),
+        extra: state.totalMoved - oldCapturedCount,
+        displacementRule: displacementRule))
       switch outcome {
       case .advanced:
         break
@@ -222,6 +337,15 @@ extension KeyboardInputViewController {
         failure = AIPolishTextCaptureError.incomplete
       }
     }
+
+    appendAIPolishDebugLog(AIPolishDebugLog.captureFinish(
+      capturedText: state.capturedText,
+      isComplete: state.isComplete,
+      isTruncated: state.isTruncated,
+      totalMoved: state.totalMoved,
+      steps: state.steps,
+      failure: failure.map { String(describing: $0) },
+      initialBeforeEmpty: initialBefore.isEmpty))
 
     // 3.2.46: 完整回移：小步 + 每步确认真实位移 + 最终 before/after 双确认。
     let restoreError = await restoreAIPolishCursorRight(
@@ -287,13 +411,37 @@ extension KeyboardInputViewController {
       moved: moved,
       currentBefore: currentBefore,
       currentAfter: currentAfter)
+    appendAIPolishDebugLog(AIPolishDebugLog.restoreStart(
+      moved: moved,
+      currentBefore: currentBefore,
+      currentAfter: currentAfter,
+      originalBefore: originalBefore,
+      originalAfter: originalAfter))
     if moved <= 0 {
-      return state.confirmationError(currentBefore: currentBefore, currentAfter: currentAfter)
+      let error = state.confirmationError(currentBefore: currentBefore, currentAfter: currentAfter)
+      appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
+        errorText: error.map { String(describing: $0) },
+        currentBefore: currentBefore,
+        currentAfter: currentAfter,
+        originalBefore: originalBefore,
+        originalAfter: originalAfter))
+      return error
     }
 
     let totalDeadline = Date().addingTimeInterval(AIPolishCaptureState.totalTimeout)
     while state.shouldContinue {
-      if Date() >= totalDeadline { return .timeout }
+      if Date() >= totalDeadline {
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "restore", message: "timeout"))
+        let nowBefore = proxy.documentContextBeforeInput ?? ""
+        let nowAfter = proxy.documentContextAfterInput ?? ""
+        appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
+          errorText: String(describing: AIPolishCursorRestoreError.timeout),
+          currentBefore: nowBefore,
+          currentAfter: nowAfter,
+          originalBefore: originalBefore,
+          originalAfter: originalAfter))
+        return .timeout
+      }
       let coordinator = AIPolishCoordinator.shared
       let version = coordinator.selectionChangeVersion
       let oldBefore = state.lastBefore
@@ -308,28 +456,93 @@ extension KeyboardInputViewController {
         stepTimeout: AIPolishCaptureState.stepTimeout,
         totalDeadline: totalDeadline,
         ignoreCancellation: true)
-      if !changed { return .stuck }
+      if !changed {
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "restore", message: "stuck-wait"))
+        let nowBefore = proxy.documentContextBeforeInput ?? ""
+        let nowAfter = proxy.documentContextAfterInput ?? ""
+        appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
+          errorText: String(describing: AIPolishCursorRestoreError.stuck),
+          currentBefore: nowBefore,
+          currentAfter: nowAfter,
+          originalBefore: originalBefore,
+          originalAfter: originalAfter))
+        return .stuck
+      }
 
       let newBefore = proxy.documentContextBeforeInput ?? ""
       let newAfter = proxy.documentContextAfterInput ?? ""
+      let realRightDisplacement = AIPolishCursorRestoreState.realRightDisplacement(
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requestedRightOffset: requested)
       let outcome = state.applyStep(
         newBefore: newBefore,
         newAfter: newAfter,
         requestedRightOffset: requested)
+      let outcomeName: String
+      switch outcome {
+      case .advanced:
+        outcomeName = "advanced"
+      case .noMovement:
+        outcomeName = "noMovement"
+      case .inconsistent:
+        outcomeName = "inconsistent"
+      }
+      appendAIPolishDebugLog(AIPolishDebugLog.restoreStep(
+        step: state.steps,
+        requestedRightOffset: requested,
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        realRightDisplacement: realRightDisplacement,
+        restored: state.restored,
+        remaining: state.remaining,
+        outcome: outcomeName))
       switch outcome {
       case .advanced:
         break
       case .noMovement:
-        return state.failure ?? .stuck
+        let error = state.failure ?? .stuck
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(
+          stage: "restore",
+          message: String(describing: error)))
+        appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
+          errorText: String(describing: error),
+          currentBefore: newBefore,
+          currentAfter: newAfter,
+          originalBefore: originalBefore,
+          originalAfter: originalAfter))
+        return error
       case .inconsistent:
-        return state.failure ?? .inconsistent
+        let error = state.failure ?? .inconsistent
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(
+          stage: "restore",
+          message: String(describing: error)))
+        appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
+          errorText: String(describing: error),
+          currentBefore: newBefore,
+          currentAfter: newAfter,
+          originalBefore: originalBefore,
+          originalAfter: originalAfter))
+        return error
       }
     }
 
-    if let failure = state.failure { return failure }
     let finalBefore = proxy.documentContextBeforeInput ?? ""
     let finalAfter = proxy.documentContextAfterInput ?? ""
-    return state.confirmationError(currentBefore: finalBefore, currentAfter: finalAfter)
+    let error = state.failure ?? state.confirmationError(
+      currentBefore: finalBefore,
+      currentAfter: finalAfter)
+    appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
+      errorText: error.map { String(describing: $0) },
+      currentBefore: finalBefore,
+      currentAfter: finalAfter,
+      originalBefore: originalBefore,
+      originalAfter: originalAfter))
+    return error
   }
 
   // MARK: - 面板与请求
@@ -346,6 +559,7 @@ extension KeyboardInputViewController {
     panel.onRetry = { [weak self] in self?.retryAIPolish() }
     panel.onReplace = { [weak self] in self?.replaceWithAIPolishResult() }
     coordinator.panel = panel
+    panel.setDebugLog(coordinator.debugLogText)
     root.showAIPolishPanel(panel)
   }
 
@@ -371,7 +585,9 @@ extension KeyboardInputViewController {
     coordinator.task = Task { [weak self] in
       do {
         if Task.isCancelled { throw AIPolishError.cancelled }
+        self?.appendAIPolishDebugLog(AIPolishDebugLog.textEvent("sent", text: text))
         let result = try await AIPolishClient.polish(text: text, workerURL: workerURL)
+        self?.appendAIPolishDebugLog(AIPolishDebugLog.textEvent("worker-result", text: result))
         await MainActor.run {
           self?.finishAIPolishSuccess(result, requestID: requestID)
         }
@@ -396,6 +612,9 @@ extension KeyboardInputViewController {
     let coordinator = AIPolishCoordinator.shared
     guard coordinator.isCurrent(requestID) else { return }
     coordinator.isBusy = false
+    appendAIPolishDebugLog(AIPolishDebugLog.failure(
+      stage: "request",
+      message: String(describing: error)))
     if let aiError = error as? AIPolishError, aiError == .cancelled {
       cancelAIPolish()
       return
@@ -456,6 +675,8 @@ extension KeyboardInputViewController {
       coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.selectionTooLong))
       return
     }
+    resetAIPolishDebugLog()
+    appendAIPolishDebugLog(AIPolishDebugLog.textEvent("retry", text: original))
     startAIPolishRequest(text: original, workerURL: url, source: coordinator.source)
   }
 
@@ -469,25 +690,46 @@ extension KeyboardInputViewController {
 
     switch coordinator.source {
     case .selection:
-      guard AIPolishRules.canReplaceSelection(
+      let currentSelection = proxy.selectedText
+      let passed = AIPolishRules.canReplaceSelection(
         original: original,
-        currentSelection: proxy.selectedText)
-      else {
+        currentSelection: currentSelection)
+      appendAIPolishDebugLog(AIPolishDebugLog.replacePrecheck(
+        source: "selection",
+        original: original,
+        current: currentSelection,
+        passed: passed))
+      guard passed else {
         coordinator.panel?.showError(AIPolishRules.textChangedMessage)
         return
       }
       proxy.insertText(result)
+      appendAIPolishDebugLog(AIPolishDebugLog.replaceApplied(
+        source: "selection",
+        deleted: original.count,
+        inserted: result.count,
+        result: result))
     case .fullText:
       let visibleBefore = proxy.documentContextBeforeInput ?? ""
-      guard AIPolishRules.canReplaceFullText(
+      let passed = AIPolishRules.canReplaceFullText(
         original: original,
         visibleBefore: visibleBefore)
-      else {
+      appendAIPolishDebugLog(AIPolishDebugLog.replacePrecheck(
+        source: "fullText",
+        original: original,
+        current: visibleBefore,
+        passed: passed))
+      guard passed else {
         coordinator.panel?.showError(AIPolishRules.textChangedMessage)
         return
       }
       deleteBackward(times: original.count)
       proxy.insertText(result)
+      appendAIPolishDebugLog(AIPolishDebugLog.replaceApplied(
+        source: "fullText",
+        deleted: original.count,
+        inserted: result.count,
+        result: result))
     }
 
     coordinator.originalText = nil
