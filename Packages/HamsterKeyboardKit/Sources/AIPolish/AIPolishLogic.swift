@@ -575,7 +575,46 @@ public final class AIPolishBackwardCaptureDriver {
     }
   }
 
+  /// 3.2.47: 句界/段界标点。用于判断宿主截断前文/后文时是否落在可见块边界，
+  /// 避免把「只剩一个句号」之类的巧合后缀误判成已回到原位。
+  private static let restoreBlockBoundaries: Set<Character> = ["。", "！", "？", ".", "!", "?", "\n", "\r", "；", ";", "…"]
+
+  /// 3.2.47: 回移后宿主给出的前文是否与初始可见块一致（宽容判定）。
+  /// 真机宿主可能只给最后一句、或在光标移动后改变截断粒度：
+  /// - 完全一致：通过；
+  /// - 宿主多给了更早前文（当前以初始前文结尾）：通过；
+  /// - 宿主截短成初始前文的后缀且截断处是句界/段界：通过。
+  static func visibleBeforeMatchesRestored(_ current: String, initial: String) -> Bool {
+    if current == initial { return true }
+    if initial.isEmpty { return current.isEmpty }
+    if current.hasSuffix(initial) { return true }
+    if initial.hasSuffix(current), !current.isEmpty {
+      let dropped = initial.prefix(initial.count - current.count)
+      if let last = dropped.last, restoreBlockBoundaries.contains(last) { return true }
+    }
+    return false
+  }
+
+  /// 3.2.47: 回移后宿主给出的后文是否与初始可见块一致（宽容判定）。
+  /// 真机宿主常把 after 截断到下一句（含句号），也可能返回比初始更多的后文：
+  /// - 完全一致：通过；
+  /// - 当前以初始后文开头（宿主多给了更远后文）：通过；
+  /// - 当前是初始后文的前缀且截断处是句界/段界：通过。
+  static func visibleAfterMatchesRestored(_ current: String, initial: String) -> Bool {
+    if current == initial { return true }
+    if initial.isEmpty { return current.isEmpty }
+    if current.hasPrefix(initial) { return true }
+    if initial.hasPrefix(current), !current.isEmpty {
+      let dropped = initial.dropFirst(current.count)
+      if let last = current.last, restoreBlockBoundaries.contains(last) { return true }
+      if let first = dropped.first, restoreBlockBoundaries.contains(first) { return true }
+    }
+    return false
+  }
+
   private func restoreCursor(offset: Int, completion: @escaping (Bool) -> Void) {
+    // 3.2.47: 记下回移前（最左侧）的可见块，作为「移动量落定」的对照。
+    let beforeAtLeft = environment.readBefore() ?? ""
     environment.adjust(offset)
     waitToken += 1
     let token = waitToken
@@ -593,8 +632,19 @@ public final class AIPolishBackwardCaptureDriver {
     }
 
     func restoredNow() -> Bool {
-      (self.environment.readBefore() ?? "") == self.initialBefore &&
-        (self.environment.readAfter() ?? "") == self.initialAfter
+      let before = self.environment.readBefore() ?? ""
+      let after = self.environment.readAfter() ?? ""
+      // 最严格：前后文都与初始完全一致。
+      if before == self.initialBefore && after == self.initialAfter { return true }
+      // 3.2.47: 真机宿主不保证全文对照（before 只给最后一句、after 截断到下一句），
+      // 改用可观测的可见块兼容判定，不再因截断粒度差异把已成功回移判成失败。
+      let beforeOK = Self.visibleBeforeMatchesRestored(before, initial: self.initialBefore)
+      let afterOK = Self.visibleAfterMatchesRestored(after, initial: self.initialAfter)
+      if beforeOK && afterOK { return true }
+      // 移动量落定：before 已从左侧位置回到初始可见块（宿主可能还没刷新 after，
+      // 或 after 仍停在左侧位置的旧值）。before 回到初始块已足以证明光标落回原位。
+      if beforeOK && before != beforeAtLeft { return true }
+      return false
     }
 
     func poll() {

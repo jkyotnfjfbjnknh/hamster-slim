@@ -859,6 +859,102 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(host.observerCount, 0, "取消后必须退订选区回调")
   }
 
+  // MARK: - 3.2.47 真机宿主恢复校验（before 只给最后一句 / after 截断）
+
+  func testBackwardCaptureDriverRestoresWhenRealHostTruncatesAfterInput() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。第四句。"
+    let cursor = 8 // 光标在「第二句。」之后，后面还有两句
+    var hostRef: FakeAIPolishHost!
+    let host = FakeAIPolishHost(
+      text: text,
+      cursor: cursor,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: { document, cursor in
+        let chars = Array(document)
+        let full = String(chars[min(cursor, chars.count)...])
+        // 模拟真机：初始读时 after 给较长的后文；光标移动过后只截断到下一句（含句号）。
+        if hostRef?.adjustOffsets.isEmpty ?? true { return full }
+        return self.sentenceAfter(document, cursor)
+      })
+    hostRef = host
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.2,
+      totalTimeout: 3.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, "第一句。第二句。")
+    XCTAssertEqual(result?.captureIncomplete, false)
+    XCTAssertEqual(result?.cursorRestored, true, "after 被截断到下一句不得把已回移的光标判成恢复失败")
+    XCTAssertEqual(host.cursor, cursor, "光标必须回到原位")
+    XCTAssertEqual(host.document, text, "取文/回移不得改动原文")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverRestoresWhenRealHostTruncatesBeforeToLastSentence() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    var hostRef: FakeAIPolishHost!
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: { document, cursor in
+        // 模拟真机：初始可见块给最后两句，光标一动过后 before 只给最后一句。
+        if (hostRef?.adjustOffsets.isEmpty ?? true), cursor == text.count {
+          return "第二句。第三句。"
+        }
+        return self.sentenceInclusiveBefore(document, cursor)
+      },
+      afterProvider: sentenceAfter)
+    hostRef = host
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.2,
+      totalTimeout: 3.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "句界截断前仍要拼出整段多句")
+    XCTAssertEqual(result?.captureIncomplete, false)
+    XCTAssertEqual(result?.cursorRestored, true, "before 只给最后一句时按可见块后缀宽容判定为已恢复")
+    XCTAssertEqual(host.cursor, text.count)
+    XCTAssertEqual(host.document, text)
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverDoesNotFalselyAcceptTruncatedAfterWhenCursorNotRestored() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。第四句。"
+    let cursor = 8
+    var hostRef: FakeAIPolishHost!
+    let host = FakeAIPolishHost(
+      text: text,
+      cursor: cursor,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: { document, cursor in
+        let chars = Array(document)
+        let full = String(chars[min(cursor, chars.count)...])
+        if hostRef?.adjustOffsets.isEmpty ?? true { return full }
+        return self.sentenceAfter(document, cursor)
+      })
+    hostRef = host
+    host.ignorePositiveMoves = true
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.1,
+      totalTimeout: 2.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.cursorRestored, false, "回移没生效时必须明确报失败，宽容判定不得误放行")
+    XCTAssertEqual(host.document, text, "恢复失败时原文必须保持不变")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
   func testBackwardCaptureStateGapBeforeChunk() {
     let state = AIPolishBackwardCaptureState(initialBefore: "第二句。")
     XCTAssertEqual(state.gapBeforeChunk(in: "。第二句。"), "。")
