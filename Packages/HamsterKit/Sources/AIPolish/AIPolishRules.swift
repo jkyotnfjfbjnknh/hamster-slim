@@ -47,6 +47,8 @@ public enum AIPolishRules {
   public static let maxSelectionCharacters = 2000
   /// 替换前发现文本变化时的提示
   public static let textChangedMessage = "文本已变化，未替换"
+  /// 3.2.48/b58：选区疑似被宿主截断（首尾句双空格拼接）时的明确提示。
+  public static let selectionTruncatedMessage = "选区可能不完整（疑似被系统截断），未发送；请取消选择后用 AI 键润色全文"
 
   // MARK: - 地址校验
 
@@ -94,6 +96,14 @@ public enum AIPolishRules {
   /// 选区长度是否在上限内（含 2000 字）。
   public static func isSelectionWithinLimit(_ text: String) -> Bool {
     text.count <= maxSelectionCharacters
+  }
+
+  /// 3.2.48/b58：检测宿主截断的全选文本。真机 b57 坐实宿主会把首尾句
+  /// 用连续空格拼接（中间句丢失）；命中时明确提示，不静默送残文。
+  public static func isSelectionLikelyTruncated(_ text: String) -> Bool {
+    guard text.contains("  ") || text.contains("　　") else { return false }
+    let terminators: Set<Character> = ["。", "！", "？", "!", "?", "."]
+    return text.contains { terminators.contains($0) }
   }
 
   /// 选区替换一致性：替换前重读的当前选区必须非空且与润色原文全等。

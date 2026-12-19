@@ -2,7 +2,7 @@
 //  AIPolishDebugLogTest.swift
 //  HamsterKitTests
 //
-//  AI 润色临时日志版（3.2.47/b57）格式化纯逻辑单测：只验证日志文本拼装与
+//  AI 润色临时日志版（3.2.48/b58）格式化纯逻辑单测：只验证日志文本拼装与
 //  硬伤诊断标记，不改取文/替换行为。坐实宿主行为后下一版随日志一起移除。
 //
 
@@ -13,7 +13,7 @@ import XCTest
 
 final class AIPolishDebugLogTest: XCTestCase {
   func testHeaderAndTextFieldsQuoteLengthAndFullText() {
-    XCTAssertTrue(AIPolishDebugLog.header().contains("3.2.47/b57"))
+    XCTAssertTrue(AIPolishDebugLog.header().contains("3.2.48/b58"))
     XCTAssertTrue(AIPolishDebugLog.header().contains("临时日志版"))
 
     XCTAssertEqual(AIPolishDebugLog.quote(nil), "<nil>")
@@ -56,8 +56,9 @@ final class AIPolishDebugLogTest: XCTestCase {
     XCTAssertTrue(initLine.contains("cursor(beforeLen=8"))
   }
 
-  func testLeftDisplacementRuleMarksEmptyOldAfterTrap() {
-    // 硬伤 1：oldAfter 为空时 hasSuffix("") 恒真，4 字被当成真实位移 4。
+  func testLeftDisplacementRuleSkipsEmptyOldAfterTrap() {
+    // 3.2.48/b58 已修硬伤 1：oldAfter 为空时跳过 hasSuffix("") 规则，
+    // 落到规则 2（newBefore 是 oldBefore 前缀）。
     XCTAssertEqual(
       AIPolishDebugLog.leftDisplacementRule(
         oldBefore: "第三句。",
@@ -65,9 +66,9 @@ final class AIPolishDebugLogTest: XCTestCase {
         newBefore: "",
         newAfter: "第一句。",
         requestedLeftOffset: 16),
-      "rule1-suffix-oldAfter(d=4 emptyOldAfterTrap=true)")
+      "rule2-prefix-oldBefore(d=4)")
 
-    // 正常规则 1（oldAfter 非空）不标陷阱。
+    // 正常规则 1（oldAfter 非空）。
     XCTAssertEqual(
       AIPolishDebugLog.leftDisplacementRule(
         oldBefore: "abc",
@@ -75,7 +76,7 @@ final class AIPolishDebugLogTest: XCTestCase {
         newBefore: "ab",
         newAfter: "cdef",
         requestedLeftOffset: 1),
-      "rule1-suffix-oldAfter(d=1 emptyOldAfterTrap=false)")
+      "rule1-suffix-oldAfter(d=1)")
 
     // 规则 1 差值超限时落到规则 2（newBefore 是 oldBefore 前缀）。
     XCTAssertEqual(
@@ -105,6 +106,15 @@ final class AIPolishDebugLogTest: XCTestCase {
         newAfter: "qqq",
         requestedLeftOffset: 16),
       "none")
+    // oldAfter 为空且无前缀/重叠时明确标出已跳过 rule1。
+    XCTAssertEqual(
+      AIPolishDebugLog.leftDisplacementRule(
+        oldBefore: "abc",
+        oldAfter: "",
+        newBefore: "zz",
+        newAfter: "qqq",
+        requestedLeftOffset: 16),
+      "none(emptyOldAfterSkipped=true)")
     XCTAssertEqual(
       AIPolishDebugLog.leftDisplacementRule(
         oldBefore: "abc",
@@ -351,4 +361,35 @@ final class AIPolishDebugLogTest: XCTestCase {
 
     XCTAssertEqual(AIPolishDebugLog.join(["a", "b"]), "a\nb")
   }
+  func testTextFieldTruncatesLongTextButKeepsLength() {
+    let short = AIPolishDebugLog.textField("before", "第一句。")
+    XCTAssertEqual(short, "before(len=4)=\"第一句。\"")
+
+    let long = String(repeating: "长", count: 280)
+    let field = AIPolishDebugLog.textField("captured", long)
+    XCTAssertTrue(field.hasPrefix("captured(len=280,truncated="))
+    XCTAssertTrue(field.contains("<truncated "))
+    XCTAssertTrue(field.contains("chars>"))
+  }
+
+  func testCappedLinesKeepsHeaderAndNewestWithinLimits() {
+    let header = AIPolishDebugLog.header()
+    var lines = [header]
+    for i in 0..<200 { lines.append("line-\(i)-\(String(repeating: "x", count: 100))") }
+    let capped = AIPolishDebugLog.cappedLines(lines, maxLines: 10, maxCharacters: 800)
+    XCTAssertEqual(capped.first, header)
+    XCTAssertLessThanOrEqual(capped.count, 10)
+    XCTAssertLessThanOrEqual(capped.joined(separator: "\n").count, 800)
+    XCTAssertTrue(capped.last?.contains("line-199") == true)
+    XCTAssertFalse(capped.contains { $0.contains("line-0-") })
+
+    // 默认上限下也不会无限增长。
+    let defaultCapped = AIPolishDebugLog.cappedLines(lines)
+    XCTAssertEqual(defaultCapped.first, header)
+    XCTAssertLessThanOrEqual(defaultCapped.count, AIPolishDebugLog.maxLogLines)
+    XCTAssertLessThanOrEqual(
+      defaultCapped.joined(separator: "\n").count,
+      AIPolishDebugLog.maxLogCharacters)
+  }
+
 }

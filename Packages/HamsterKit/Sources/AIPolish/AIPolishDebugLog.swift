@@ -2,7 +2,7 @@
 //  AIPolishDebugLog.swift
 //  HamsterKit
 //
-//  AI 润色临时日志版（3.2.47/b57）：只负责把真机取文/恢复/请求/替换过程
+//  AI 润色临时日志版（3.2.48/b58）：只负责把真机取文/恢复/请求/替换过程
 //  格式化成可读文本行，供面板显示与复制发回。纯逻辑、只 import Foundation，
 //  不含任何地址、不落盘、不外传；坐实宿主行为后下一版移除。
 //
@@ -11,12 +11,19 @@ import Foundation
 
 public enum AIPolishDebugLog {
   /// 临时日志版标识（坐实后下一版移除）。
-  public static let temporaryVersion = "3.2.47/b57"
+  public static let temporaryVersion = "3.2.48/b58"
 
   /// 日志头：明确标注临时日志版。
   public static func header() -> String {
     "[AIPolish DEBUG LOG \(temporaryVersion)] 临时日志版：仅本地内存，坐实后下一版移除"
   }
+
+  /// 单字段最大显示字符数（3.2.48/b58 限长防崩：长文只留首尾 + 省略量）。
+  public static let maxFieldCharacters = 200
+  /// 日志行数上限（保留首行头 + 最新若干行）。
+  public static let maxLogLines = 80
+  /// 日志总字符上限（防面板/剪贴板长文本压垮主线程）。
+  public static let maxLogCharacters = 12000
 
   /// 文本字段：长度（Character 数）+ 全文（转义成单行，便于复制与阅读）。
   public static func quote(_ text: String?) -> String {
@@ -25,8 +32,40 @@ public enum AIPolishDebugLog {
   }
 
   public static func textField(_ name: String, _ text: String?) -> String {
-    let count = text?.count ?? -1
-    return "\(name)(len=\(count))=\(quote(text))"
+    guard let text else { return "\(name)(len=-1)=<nil>" }
+    let count = text.count
+    if count <= maxFieldCharacters {
+      return "\(name)(len=\(count))=\(quote(text))"
+    }
+    let headCount = maxFieldCharacters / 2
+    let tailCount = maxFieldCharacters - headCount
+    let head = String(text.prefix(headCount))
+    let tail = String(text.suffix(tailCount))
+    let omitted = count - headCount - tailCount
+    let shortened = head + "…<truncated \(omitted) chars>…" + tail
+    return "\(name)(len=\(count),truncated=\(omitted))=\(quote(shortened))"
+  }
+
+  /// 日志数组限长：保留首行（版本头）+ 最新行，总字符数不超上限。
+  public static func cappedLines(
+    _ lines: [String],
+    maxLines: Int = maxLogLines,
+    maxCharacters: Int = maxLogCharacters
+  ) -> [String] {
+    guard !lines.isEmpty else { return lines }
+    var result = lines
+    while result.count > 1,
+          result.count > maxLines || result.joined(separator: "\n").count > maxCharacters {
+      result.remove(at: 1)
+    }
+    if result.count == 1, result[0].count > maxCharacters {
+      let line = result[0]
+      let headCount = maxCharacters / 2
+      let tailCount = maxCharacters - headCount
+      result[0] = String(line.prefix(headCount)) + "…<log truncated>…"
+        + String(line.suffix(tailCount))
+    }
+    return result
   }
 
   /// 点击入口：分流前看到的三份宿主快照 + 光标相关量。
@@ -55,7 +94,7 @@ public enum AIPolishDebugLog {
   }
 
   /// 左移真实位移规则诊断：与 AIPolishCaptureState.realDisplacement 同口径，
-  /// 只读不改行为。明确标出 oldAfter 为空时 hasSuffix("") 恒真误算位移的硬伤是否触发。
+  /// 只读不改行为。3.2.48/b58 起 oldAfter 为空时跳过 rule1（修 hasSuffix("") 恒真误算）。
   public static func leftDisplacementRule(
     oldBefore: String,
     oldAfter: String,
@@ -66,10 +105,10 @@ public enum AIPolishDebugLog {
     let limit = max(0, requestedLeftOffset)
     guard limit > 0 else { return "none(limit=0)" }
 
-    if newAfter.hasSuffix(oldAfter) {
+    if !oldAfter.isEmpty, newAfter.hasSuffix(oldAfter) {
       let d = newAfter.count - oldAfter.count
       if d > 0, d <= limit {
-        return "rule1-suffix-oldAfter(d=\(d) emptyOldAfterTrap=\(oldAfter.isEmpty))"
+        return "rule1-suffix-oldAfter(d=\(d))"
       }
     }
     if oldBefore.hasPrefix(newBefore) {
@@ -86,7 +125,7 @@ public enum AIPolishDebugLog {
         }
       }
     }
-    return "none"
+    return oldAfter.isEmpty ? "none(emptyOldAfterSkipped=true)" : "none"
   }
 
   /// 分段取文每一步：尝试序号、请求量、移动后快照、真实位移与命中规则、拼接结果、
@@ -142,13 +181,19 @@ public enum AIPolishDebugLog {
     stoppedByStepLimit: Bool,
     stoppedByCharacterLimit: Bool,
     stoppedByStuck: Bool,
-    stoppedByInconsistent: Bool
+    stoppedByInconsistent: Bool,
+    reachedStart: Bool = false
   ) -> String {
     let emptyBeforeComplete = isComplete && newBefore.isEmpty && totalMoved >= capturedCount
     let facts = "newBeforeEmpty=\(newBefore.isEmpty) totalMoved=\(totalMoved) "
       + "captured=\(capturedCount) emptyBeforeComplete=\(emptyBeforeComplete)"
     if isComplete {
-      let reason = emptyBeforeComplete ? "newBeforeEmpty&&totalMoved>=captured" : "stateAlreadyComplete"
+      let reason: String
+      if reachedStart {
+        reason = "reachedStart"
+      } else {
+        reason = emptyBeforeComplete ? "newBeforeEmpty&&totalMoved>=captured" : "stateAlreadyComplete"
+      }
       return "complete(reason=\(reason) \(facts))"
     }
     if stoppedByStuck { return "stuck(\(facts))" }

@@ -2,24 +2,33 @@
 //  AIPolishTextCapture.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色纯逻辑分段取文（3.2.44）：宿主 documentContextBeforeInput
-//  可能只给最后一句，adjustTextPosition 后异步更新且左移可能只生效
-//  1 格。本文件只 import Foundation，负责按真实位移合并快照、去重、
-//  句界补字、256 步上限、2000 字上限与明确标记是否取全，不碰 UIKit。
+//  AI 润色纯逻辑按句取文（3.2.48/b58）：真机 b57 坐实宿主
+//  documentContextBeforeInput/AfterInput 只给光标所在当前句。本版不再假设
+//  快照连续，而是：
+//  1) 在当前句内小步左移到句首（每次不超过 before 剩余长度）；
+//  2) 在句首再左移 1 格跨入上一句，读上一句 before+after 拼整句前插；
+//  3) 重复直到句首再左移无变化（文首）或 2000 字/步数上限；
+//  4) 取不全一律标记 stopped/未 complete，由控制器报 captureIncomplete。
+//  修掉 b57 两处硬伤：oldAfter 为空时 hasSuffix("") 恒真误算位移；
+//  newBefore 为空（句首）提前判 complete。
+//  本文件只 import Foundation，不碰 UIKit，可在 Linux 下抽文件验证。
 //
 
 import Foundation
 
 /// 分段取文失败原因（控制器转成人话提示，不拿残缺文本去润色）。
 public enum AIPolishTextCaptureError: Error, Equatable {
+  /// 兼容旧名：取文未取全。
   case incomplete
+  /// 3.2.48/b58：明确标记「全文未取全」，绝不静默送出残文。
+  case captureIncomplete
   case timeout
   case inconsistent
   case cancelled
 
   public var message: String {
     switch self {
-    case .incomplete: return "读取全文失败，文本未取全，请重试"
+    case .incomplete, .captureIncomplete: return "全文未取全，已停止润色，请重试"
     case .timeout: return "读取文本超时，请重试"
     case .inconsistent: return "读取文本失败，请重试"
     case .cancelled: return "已取消"
@@ -33,17 +42,20 @@ extension AIPolishTextCaptureError: LocalizedError {
 
 public enum AIPolishCaptureStepOutcome: Equatable {
   case advanced(realDisplacement: Int)
+  case reachedStart
   case noMovement
   case inconsistent
 }
 
-/// 分段取文状态机（纯逻辑）：capturedText 始终是「原光标位置之前、
-/// 连续到原光标的已捕获后缀」。每次左移后按真实位移推进 totalMoved，
-/// 只有光标越过已捕获左边界时才把新文本接到左侧；越过句界时用
-/// newAfter 前缀补齐 gap（如句号），避免丢字或按请求量盲目拼字。
+/// 按句取文状态机（纯逻辑）。capturedText 始终是「原光标位置之前、连续到
+/// 原光标的已捕获后缀」。宿主快照的 lastBefore+lastAfter 是光标所在当前句：
+/// - 句内左移：只推进 totalMoved，不改 capturedText（该句前面已捕获过）；
+/// - 句首左移 1 格：进入上一句，newBefore+newAfter 即上一整句，前插到 captured；
+/// - 句首左移无变化：确认到文首，isComplete = true。
+/// 相邻句共享字/相同字不做事后缀去重，避免误删；句界标点随所在句整体保留。
 public struct AIPolishCaptureState {
   /// 硬性步数上限（每步一次 adjustTextPosition 尝试）
-  public static let maxSteps = 256
+  public static let maxSteps = 512
   /// 取文上限（字）
   public static let maxCharacters = 2000
   /// 单步请求左移的最大格数
@@ -64,6 +76,11 @@ public struct AIPolishCaptureState {
   public private(set) var lastBefore: String
   public private(set) var lastAfter: String
 
+  /// 当前句完整文本（宿主快照 before+after）。
+  public var currentSentence: String { lastBefore + lastAfter }
+  /// 是否在句首（宿主 before 为空）。注意：句首不等于文首，还要再左移确认。
+  public var isAtSentenceStart: Bool { lastBefore.isEmpty }
+
   /// 未取全（被任何上限/异常截停，或明确不一致）。
   public var isTruncated: Bool {
     !isComplete && (stoppedByStepLimit || stoppedByCharacterLimit || stoppedByStuck || stoppedByInconsistent)
@@ -71,26 +88,34 @@ public struct AIPolishCaptureState {
 
   /// 是否还应继续左移取文。
   public var shouldContinue: Bool {
-    !isComplete
-      && !stoppedByStepLimit
-      && !stoppedByCharacterLimit
-      && !stoppedByStuck
-      && !stoppedByInconsistent
-      && capturedText.count < Self.maxCharacters
-      && steps < Self.maxSteps
+    guard !isComplete,
+          !stoppedByStepLimit,
+          !stoppedByCharacterLimit,
+          !stoppedByStuck,
+          !stoppedByInconsistent
+    else { return false }
+    guard steps < Self.maxSteps else { return false }
+    return capturedText.count <= Self.maxCharacters
   }
 
   public init(before: String, after: String) {
     capturedText = before
     totalMoved = 0
     steps = 0
-    isComplete = before.isEmpty
+    // 3.2.48/b58：句首 before 为空不等于文首（前面可能还有句子），
+    // 必须由循环再左移一次确认文首后才置 complete。
+    isComplete = false
     stoppedByStepLimit = false
     stoppedByCharacterLimit = before.count > Self.maxCharacters
     stoppedByStuck = false
     stoppedByInconsistent = false
     lastBefore = before
     lastAfter = after
+  }
+
+  /// 句首探测无位移/等待超时时由控制器调用：确认到达文首。
+  public mutating func markReachedStart() {
+    isComplete = true
   }
 
   /// 应用一次左移后的宿主快照。requestedLeftOffset 为本次请求左移格数（正数）。
@@ -101,7 +126,7 @@ public struct AIPolishCaptureState {
     requestedLeftOffset: Int
   ) -> AIPolishCaptureStepOutcome {
     guard shouldContinue else {
-      if !isComplete && steps >= Self.maxSteps {
+      if !isComplete, steps >= Self.maxSteps {
         stoppedByStepLimit = true
       }
       return .noMovement
@@ -109,92 +134,87 @@ public struct AIPolishCaptureState {
 
     let oldBefore = lastBefore
     let oldAfter = lastAfter
-    let real = Self.realDisplacement(
-      oldBefore: oldBefore,
-      oldAfter: oldAfter,
-      newBefore: newBefore,
-      newAfter: newAfter,
-      requestedLeftOffset: requestedLeftOffset)
+    let oldSentence = oldBefore + oldAfter
+    let newSentence = newBefore + newAfter
 
-    guard real > 0 else {
-      // 真实位移 0：明确停下，绝不空转死循环。
+    // 情况 1：上一位置在句首（before 为空），本次请求左移 1 格。
+    if oldBefore.isEmpty {
+      if newBefore == oldBefore, newAfter == oldAfter {
+        // 句首再左移快照不变：到达文首（不是「句首即文首」的提前判全）。
+        isComplete = true
+        return .reachedStart
+      }
+      // 跨入上一句：newBefore+newAfter 即上一整句，前插。
+      let real = 1
+      capturedText = newSentence + capturedText
+      totalMoved += real
+      steps += 1
+      lastBefore = newBefore
+      lastAfter = newAfter
+      checkLimitsAfterUpdate()
+      return .advanced(realDisplacement: real)
+    }
+
+    // 快照完全没变：句内左移却无位移，明确停下，绝不空转。
+    if newBefore == oldBefore, newAfter == oldAfter {
       lastBefore = newBefore
       lastAfter = newAfter
       stoppedByStuck = true
       return .noMovement
     }
 
-    steps += 1
-    totalMoved += real
-
-    // extra > 0：光标已越过 capturedText 左边界 extra 格，
-    // 这 extra 格夹在新光标与旧捕获起点之间，从 newAfter 前缀取回（含句号等边界字符）。
-    let extra = totalMoved - capturedText.count
-    if extra > 0 {
-      guard extra <= real, newAfter.count >= extra else {
+    // 情况 2：同一句内左移。oldBefore 应缩短为 newBefore（前缀），
+    // newAfter = 被跨过部分 + oldAfter；只累计真实位移，不拼字。
+    if newSentence == oldSentence {
+      guard oldBefore.hasPrefix(newBefore), newBefore.count < oldBefore.count else {
         stoppedByInconsistent = true
         return .inconsistent
       }
-      // 若 oldBefore 足够长，交叉区（最后 real 格）必须与 newAfter 前缀一致。
-      if oldBefore.count >= real {
-        let crossedBefore = String(oldBefore.suffix(real))
-        let crossedAfter = String(newAfter.prefix(real))
-        if crossedBefore != crossedAfter {
-          stoppedByInconsistent = true
-          return .inconsistent
-        }
-      }
-      let gap = String(newAfter.prefix(extra))
-      let afterRest = newAfter.dropFirst(extra)
-      let overlap = min(afterRest.count, capturedText.count)
-      if overlap > 0,
-         String(afterRest.prefix(overlap)) != String(capturedText.prefix(overlap)) {
+      let movedPart = String(oldBefore.dropFirst(newBefore.count))
+      guard newAfter == movedPart + oldAfter else {
         stoppedByInconsistent = true
         return .inconsistent
       }
-      capturedText = newBefore + gap + capturedText
-    } else if extra == 0 {
-      // 光标正好到已捕获左边界：newBefore 是紧挨着左边的文本（可能跨句）。
-      capturedText = newBefore + capturedText
-    } else {
-      // 光标仍在已捕获范围内：newBefore 应是已捕获前段的末尾，
-      // 只校验不拼字，避免重复。
-      let visibleLength = capturedText.count - totalMoved
-      if visibleLength >= 0, !newBefore.isEmpty {
-        let region = String(capturedText.prefix(visibleLength))
-        if !region.hasSuffix(newBefore) {
-          stoppedByInconsistent = true
-          return .inconsistent
-        }
-      }
+      let real = oldBefore.count - newBefore.count
+      totalMoved += real
+      steps += 1
+      lastBefore = newBefore
+      lastAfter = newAfter
+      checkLimitsAfterUpdate()
+      return .advanced(realDisplacement: real)
     }
 
+    // 情况 3：句内请求却跨了句界（宿主一次移动超过请求或句界归属差异）。
+    // 被跨过距离 = 旧光标到旧句首(oldBefore.count) + 新句末到新光标(newAfter.count)。
+    // 新句整句前插；旧句若在初始句只捕获了 before，不包含 after，避免带入原光标后文本。
+    let real = oldBefore.count + newAfter.count
+    guard real > 0, !newSentence.isEmpty else {
+      stoppedByInconsistent = true
+      return .inconsistent
+    }
+    capturedText = newSentence + capturedText
+    totalMoved += real
+    steps += 1
     lastBefore = newBefore
     lastAfter = newAfter
+    checkLimitsAfterUpdate()
+    return .advanced(realDisplacement: real)
+  }
 
-    if newBefore.isEmpty, totalMoved >= capturedText.count {
-      isComplete = true
-    } else if newBefore.isEmpty, totalMoved < capturedText.count {
-      // 已捕获里还有更早文本，但宿主说前面为空：状态不可信，停下标记未取全。
-      stoppedByStuck = true
-    }
-
+  private mutating func checkLimitsAfterUpdate() {
     if capturedText.count > Self.maxCharacters {
-      stoppedByCharacterLimit = true
-    } else if capturedText.count == Self.maxCharacters, !isComplete {
       stoppedByCharacterLimit = true
     }
     if steps >= Self.maxSteps, !isComplete {
       stoppedByStepLimit = true
     }
-
-    return .advanced(realDisplacement: real)
   }
 
-  // MARK: - 真实位移
+  // MARK: - 真实位移（静态诊断/兼容接口）
 
   /// 左移后的真实位移：优先用 after 后缀差 / before 前缀差，句界跳变时
   /// 退回 suffix(oldBefore)==prefix(newAfter) 重叠匹配；绝不直接采信请求量。
+  /// 3.2.48/b58 修复：oldAfter 为空时不得走 hasSuffix("") 恒真规则。
   public static func realDisplacement(
     oldBefore: String,
     oldAfter: String,
@@ -205,8 +225,9 @@ public struct AIPolishCaptureState {
     let limit = max(0, requestedLeftOffset)
     guard limit > 0 else { return 0 }
 
-    // 1) 左移 r 格后：newAfter = 被跨过的 r 字 + oldAfter
-    if newAfter.hasSuffix(oldAfter) {
+    // 1) 左移 r 格后：newAfter = 被跨过的 r 字 + oldAfter。
+    //    仅当 oldAfter 非空时才能用后缀关系推断，否则 hasSuffix("") 恒真误算。
+    if !oldAfter.isEmpty, newAfter.hasSuffix(oldAfter) {
       let d = newAfter.count - oldAfter.count
       if d > 0, d <= limit { return d }
     }
@@ -226,6 +247,7 @@ public struct AIPolishCaptureState {
   }
 
   /// 右移（回移光标）后的真实位移：与左移对称。
+  /// 3.2.48/b58 修复：避免空串前缀/后缀恒真造成跨句位移误算。
   public static func realRightDisplacement(
     oldBefore: String,
     oldAfter: String,
@@ -236,13 +258,18 @@ public struct AIPolishCaptureState {
     let limit = max(0, requestedRightOffset)
     guard limit > 0 else { return 0 }
 
-    // 1) 右移 r 格后：newBefore = oldBefore + 被跨过的 r 字
-    if newBefore.hasPrefix(oldBefore) {
+    // 1) 同一句内右移：newBefore = oldBefore + 被跨过的 r 字
+    if !oldBefore.isEmpty, newBefore.hasPrefix(oldBefore) {
       let d = newBefore.count - oldBefore.count
       if d > 0, d <= limit { return d }
     }
-    // 2) oldAfter = 被跨过的 r 字 + newAfter
-    if oldAfter.hasSuffix(newAfter) {
+    if oldBefore.isEmpty, !newBefore.isEmpty, !oldAfter.isEmpty,
+       oldAfter.hasPrefix(newBefore) {
+      let d = newBefore.count
+      if d > 0, d <= limit { return d }
+    }
+    // 2) oldAfter = 被跨过的 r 字 + newAfter（newAfter 为空时不能走 hasSuffix("")）
+    if !newAfter.isEmpty, oldAfter.hasSuffix(newAfter) {
       let d = oldAfter.count - newAfter.count
       if d > 0, d <= limit { return d }
     }

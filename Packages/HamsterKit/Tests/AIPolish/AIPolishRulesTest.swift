@@ -161,4 +161,16 @@ final class AIPolishRulesTest: XCTestCase {
     XCTAssertTrue(AIPolishRules.message(for: AIPolishError.invalidAddress).contains("地址"))
     XCTAssertTrue(AIPolishRules.message(for: AIPolishError.badResponse).contains("格式"))
   }
+  func testSelectionLikelyTruncatedDetectsHostHeadTailJoin() {
+    // 真机 b57：全选 selectedText 只有首尾句，中间用双空格拼接。
+    XCTAssertTrue(AIPolishRules.isSelectionLikelyTruncated("第一句。  最后一句。"))
+    XCTAssertTrue(AIPolishRules.isSelectionLikelyTruncated("第一句！  最后一句？"))
+    // 正常连续句（无双空格）不误判。
+    XCTAssertFalse(AIPolishRules.isSelectionLikelyTruncated("第一句。第二句。第三句。"))
+    // 逗号长文（无句末标点、无双空格）不误判。
+    XCTAssertFalse(AIPolishRules.isSelectionLikelyTruncated("第一段，第二段，第三段，"))
+    // 普通含双空格但无句末标点的文本不误判。
+    XCTAssertFalse(AIPolishRules.isSelectionLikelyTruncated("hello  world"))
+  }
+
 }

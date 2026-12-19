@@ -5,9 +5,10 @@
 //  AI 润色结果面板（3.2.43 最小闭环，3.2.44 结果区改可滚动视图并
 //  四边关闭 iOS 26 scroll edge effect，3.2.46 润色中隐藏所有按键并
 //  居中「润色中」、失败只留具体原因+取消、结果占满整个键盘）。
-//  3.2.47/b57 临时日志版：结果/失败面板内加可滚动日志区与「复制日志」
-//  按钮（临时，坐实宿主取文行为后下一版移除）；只负责展示与回调，
-//  状态由控制器协调器持有。
+//  3.2.48/b58 临时日志版：结果/失败面板内加可滚动日志区与「复制日志」
+//  按钮（临时，坐实宿主取文行为后下一版移除）；本版对日志显示限长并在
+//  「润色中」不渲染日志（懒加载），防止长文本日志压垮主线程/内存；
+//  只负责展示与回调，状态由控制器协调器持有。
 //
 
 import UIKit
@@ -33,6 +34,9 @@ final class AIPolishPanelView: UIView {
   private var scrollTopToSafe: NSLayoutConstraint!
   private var scrollTopToStatus: NSLayoutConstraint!
   private var debugLogText = ""
+  private var isShowingLoading = false
+  /// 面板最多渲染的日志字符数（首尾截取，完整限长日志仍可复制）。
+  private static let maxDisplayCharacters = 4000
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -72,7 +76,7 @@ final class AIPolishPanelView: UIView {
     resultLabel.translatesAutoresizingMaskIntoConstraints = false
     scrollView.addSubview(resultLabel)
 
-    // 3.2.47/b57 临时日志版：可滚动日志区（小号等宽字，位于结果下方）。
+    // 3.2.48/b58 临时日志版：可滚动日志区（小号等宽字，位于结果下方）。
     debugLogLabel.numberOfLines = 0
     debugLogLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
     debugLogLabel.textColor = .secondaryLabel
@@ -180,19 +184,34 @@ final class AIPolishPanelView: UIView {
     }
   }
 
-  /// 更新临时日志文本（控制器每追加一行调用；面板隐藏时也安全）。
+  /// 日志显示限长：超长只渲染首尾，避免 UILabel 长文本布局/字形缓存压垮主线程；
+  /// 复制按钮仍拿 debugLogText（控制器已按 maxLogCharacters 限长）。
+  private static func truncatedForDisplay(_ text: String) -> String {
+    guard text.count > maxDisplayCharacters else { return text }
+    let headCount = maxDisplayCharacters / 2
+    let tailCount = maxDisplayCharacters - headCount
+    return String(text.prefix(headCount))
+      + "\n…（日志过长，仅显示首尾；点「复制日志」取完整）…\n"
+      + String(text.suffix(tailCount))
+  }
+
+  /// 更新临时日志文本（控制器每追加一行调用；面板隐藏/润色中只记不渲染）。
   func setDebugLog(_ text: String) {
     debugLogText = text
-    debugLogLabel.text = text
+    if !isShowingLoading {
+      debugLogLabel.text = Self.truncatedForDisplay(text)
+    }
   }
 
   func showLoading() {
+    isShowingLoading = true
     statusLabel.isHidden = false
     statusLabel.text = "润色中"
     scrollView.isHidden = true
     resultLabel.text = ""
     resultLabel.isHidden = false
     debugLogLabel.isHidden = true
+    debugLogLabel.text = ""
     buttonRow.isHidden = true
     setButtonsVisible(cancel: false, retry: false, replace: false, copyLog: false)
     useStatusTopLayout(false)
@@ -200,13 +219,14 @@ final class AIPolishPanelView: UIView {
   }
 
   func showResult(_ text: String) {
+    isShowingLoading = false
     statusLabel.isHidden = true
     statusLabel.text = nil
     scrollView.isHidden = false
     resultLabel.isHidden = false
     resultLabel.text = text
     debugLogLabel.isHidden = false
-    debugLogLabel.text = debugLogText
+    debugLogLabel.text = Self.truncatedForDisplay(debugLogText)
     scrollView.setContentOffset(.zero, animated: false)
     buttonRow.isHidden = false
     setButtonsVisible(cancel: true, retry: true, replace: true, copyLog: true)
@@ -215,13 +235,14 @@ final class AIPolishPanelView: UIView {
   }
 
   func showError(_ message: String) {
+    isShowingLoading = false
     statusLabel.isHidden = false
     statusLabel.text = message
     scrollView.isHidden = false
     resultLabel.isHidden = true
     resultLabel.text = ""
     debugLogLabel.isHidden = false
-    debugLogLabel.text = debugLogText
+    debugLogLabel.text = Self.truncatedForDisplay(debugLogText)
     scrollView.setContentOffset(.zero, animated: false)
     buttonRow.isHidden = false
     setButtonsVisible(cancel: true, retry: false, replace: false, copyLog: true)
@@ -241,7 +262,7 @@ final class AIPolishPanelView: UIView {
     onReplace?()
   }
 
-  /// 3.2.47/b57 临时日志版：把日志放进剪贴板（候选栏粘贴提示已有现成机制）。
+  /// 3.2.48/b58 临时日志版：把日志放进剪贴板（候选栏粘贴提示已有现成机制）。
   @objc private func copyLogTapped() {
     UIPasteboard.general.string = debugLogText
     copyLogButton.setTitle("已复制", for: .normal)

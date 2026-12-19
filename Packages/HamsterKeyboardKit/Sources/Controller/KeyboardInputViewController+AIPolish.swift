@@ -30,7 +30,8 @@ final class AIPolishCoordinator {
   var selectionChangeVersion = 0
   /// 请求代号：取消/重试/键盘消失后，旧任务晚到的回调不得覆盖新状态。
   var requestID = 0
-  /// 3.2.47/b57 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
+  /// 3.2.48/b58 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
+  /// 日志数组由 AIPolishDebugLog.cappedLines 限长（保留头+最新行）。
   var debugLogLines: [String] = []
 
   var debugLogText: String {
@@ -87,7 +88,7 @@ extension KeyboardInputViewController {
     walk(view)
   }
 
-  // MARK: - 临时日志（3.2.47/b57，坐实后下一版移除）
+  // MARK: - 临时日志（3.2.48/b58，坐实后下一版移除）
 
   private func resetAIPolishDebugLog() {
     let coordinator = AIPolishCoordinator.shared
@@ -98,6 +99,7 @@ extension KeyboardInputViewController {
   private func appendAIPolishDebugLog(_ line: String) {
     let coordinator = AIPolishCoordinator.shared
     coordinator.debugLogLines.append(line)
+    coordinator.debugLogLines = AIPolishDebugLog.cappedLines(coordinator.debugLogLines)
     coordinator.panel?.setDebugLog(coordinator.debugLogText)
   }
 
@@ -143,6 +145,20 @@ extension KeyboardInputViewController {
     switch source {
     case .selection:
       guard let selected, !selected.isEmpty else { return }
+      // 3.2.48/b58：宿主 selectedText 可能被截断成首尾句双空格拼接；
+      // 检测到疑似截断明确提示并停止，绝不静默送残文。
+      guard !AIPolishRules.isSelectionLikelyTruncated(selected) else {
+        coordinator.originalText = nil
+        coordinator.resultText = nil
+        coordinator.source = .fullText
+        appendAIPolishDebugLog(AIPolishDebugLog.failure(
+          stage: "gate",
+          message: "selectionLikelyTruncated"))
+        presentAIPolishPanel()
+        coordinator.panel?.showError(AIPolishRules.selectionTruncatedMessage)
+        refreshAIPolishButtons()
+        return
+      }
       // 选区超 2000 字明确拒绝，不截断、不出网。
       guard AIPolishRules.isSelectionWithinLimit(selected) else {
         coordinator.originalText = nil
@@ -247,8 +263,14 @@ extension KeyboardInputViewController {
       let version = coordinator.selectionChangeVersion
       let oldBefore = state.lastBefore
       let oldAfter = state.lastAfter
-      let remainingChars = AIPolishCaptureState.maxCharacters - state.capturedText.count
-      let requested = min(AIPolishCaptureState.stepOffset, max(1, remainingChars))
+      // 3.2.48/b58 按句取文：句内只左移到句首（不超过 before 长度）；
+      // 到句首后只左移 1 格跨入上一句，绝不一次跨过多句漏取。
+      let requested: Int
+      if oldBefore.isEmpty {
+        requested = 1
+      } else {
+        requested = min(AIPolishCaptureState.stepOffset, max(1, oldBefore.count))
+      }
 
       proxy.adjustTextPosition(byCharacterOffset: -requested)
       let changed = await waitForAIPolishSelectionChange(
@@ -258,21 +280,22 @@ extension KeyboardInputViewController {
         stepTimeout: AIPolishCaptureState.stepTimeout,
         totalDeadline: totalDeadline)
       if !changed {
-        failure = Task.isCancelled ? AIPolishTextCaptureError.cancelled : AIPolishTextCaptureError.timeout
-        appendAIPolishDebugLog(AIPolishDebugLog.failure(
-          stage: "capture",
-          message: Task.isCancelled ? "wait-cancelled" : "wait-timeout"))
-        break
+        if Task.isCancelled {
+          failure = AIPolishTextCaptureError.cancelled
+          appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "capture", message: "wait-cancelled"))
+          break
+        }
+        if !oldBefore.isEmpty || Date() >= totalDeadline {
+          failure = AIPolishTextCaptureError.timeout
+          appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "capture", message: "wait-timeout"))
+          break
+        }
+        // 句首再左移无变化（单步等待超时且总超时未到）：确认到文首；
+        // 落到下面 applyStep 的 reachedStart。
       }
 
       let newBefore = proxy.documentContextBeforeInput ?? ""
       let newAfter = proxy.documentContextAfterInput ?? ""
-      let realDisplacement = AIPolishCaptureState.realDisplacement(
-        oldBefore: oldBefore,
-        oldAfter: oldAfter,
-        newBefore: newBefore,
-        newAfter: newAfter,
-        requestedLeftOffset: requested)
       let displacementRule = AIPolishDebugLog.leftDisplacementRule(
         oldBefore: oldBefore,
         oldAfter: oldAfter,
@@ -286,13 +309,20 @@ extension KeyboardInputViewController {
         newAfter: newAfter,
         requestedLeftOffset: requested)
       let outcomeName: String
+      let realDisplacement: Int
       switch outcome {
-      case .advanced:
+      case .advanced(let real):
         outcomeName = "advanced"
+        realDisplacement = real
+      case .reachedStart:
+        outcomeName = "reachedStart"
+        realDisplacement = 0
       case .noMovement:
         outcomeName = "noMovement"
+        realDisplacement = 0
       case .inconsistent:
         outcomeName = "inconsistent"
+        realDisplacement = 0
       }
       appendAIPolishDebugLog(AIPolishDebugLog.captureStep(
         step: oldSteps + 1,
@@ -314,14 +344,15 @@ extension KeyboardInputViewController {
           stoppedByStepLimit: state.stoppedByStepLimit,
           stoppedByCharacterLimit: state.stoppedByCharacterLimit,
           stoppedByStuck: state.stoppedByStuck,
-          stoppedByInconsistent: state.stoppedByInconsistent),
+          stoppedByInconsistent: state.stoppedByInconsistent,
+          reachedStart: outcomeName == "reachedStart"),
         extra: state.totalMoved - oldCapturedCount,
         displacementRule: displacementRule))
       switch outcome {
-      case .advanced:
+      case .advanced, .reachedStart:
         break
       case .noMovement:
-        failure = AIPolishTextCaptureError.incomplete
+        failure = AIPolishTextCaptureError.captureIncomplete
       case .inconsistent:
         failure = AIPolishTextCaptureError.inconsistent
       }
@@ -329,12 +360,11 @@ extension KeyboardInputViewController {
     }
 
     if failure == nil {
-      if state.stoppedByStepLimit || state.stoppedByCharacterLimit {
-        failure = AIPolishTextCaptureError.incomplete
-      } else if !state.isComplete {
-        failure = AIPolishTextCaptureError.incomplete
-      } else if state.capturedText.count > AIPolishCaptureState.maxCharacters {
-        failure = AIPolishTextCaptureError.incomplete
+      if state.stoppedByStepLimit || state.stoppedByCharacterLimit
+        || state.stoppedByStuck || state.stoppedByInconsistent
+        || !state.isComplete
+        || state.capturedText.count > AIPolishCaptureState.maxCharacters {
+        failure = AIPolishTextCaptureError.captureIncomplete
       }
     }
 
@@ -471,24 +501,22 @@ extension KeyboardInputViewController {
 
       let newBefore = proxy.documentContextBeforeInput ?? ""
       let newAfter = proxy.documentContextAfterInput ?? ""
-      let realRightDisplacement = AIPolishCursorRestoreState.realRightDisplacement(
-        oldBefore: oldBefore,
-        oldAfter: oldAfter,
-        newBefore: newBefore,
-        newAfter: newAfter,
-        requestedRightOffset: requested)
       let outcome = state.applyStep(
         newBefore: newBefore,
         newAfter: newAfter,
         requestedRightOffset: requested)
       let outcomeName: String
+      let realRightDisplacement: Int
       switch outcome {
-      case .advanced:
+      case .advanced(let real):
         outcomeName = "advanced"
+        realRightDisplacement = real
       case .noMovement:
         outcomeName = "noMovement"
+        realRightDisplacement = 0
       case .inconsistent:
         outcomeName = "inconsistent"
+        realRightDisplacement = 0
       }
       appendAIPolishDebugLog(AIPolishDebugLog.restoreStep(
         step: state.steps,
