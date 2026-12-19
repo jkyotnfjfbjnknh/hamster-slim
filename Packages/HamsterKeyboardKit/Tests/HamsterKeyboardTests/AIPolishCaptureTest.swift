@@ -2,7 +2,7 @@
 //  AIPolishCaptureTest.swift
 //  HamsterKeyboardKitTests
 //
-//  AI 润色按句取文/回移纯逻辑单测（3.2.48/b58）。假宿主按真机 b57 坐实模型：
+//  AI 润色按句取文/回移纯逻辑单测（3.2.49/b59）。假宿主按真机 b57 坐实模型：
 //  documentContextBeforeInput/AfterInput 只给当前句；跨句给新句；
 //  selectedText 可模拟首尾句双空格拼接。只测纯逻辑状态机，不依赖 UIKit。
 //
@@ -164,6 +164,7 @@ final class AIPolishCaptureTest: XCTestCase {
     XCTAssertTrue(state.isComplete, "capture should reach document start", file: file, line: line)
     XCTAssertFalse(state.isTruncated, "capture should not be truncated", file: file, line: line)
     XCTAssertEqual(state.totalMoved, originalCursor, file: file, line: line)
+    XCTAssertEqual(state.totalMoved, state.capturedText.count, file: file, line: line)
 
     let restored = host.runRestore(
       moved: state.totalMoved,
@@ -188,6 +189,57 @@ final class AIPolishCaptureTest: XCTestCase {
       + "第五句话结束。"
     assertFullCaptureAndRestore(text: text)
     assertFullCaptureAndRestore(text: text, boundaryBelongsToPrevious: true)
+  }
+
+  func testSevenSentenceLongTextAbout280FullCaptureAndRestore() {
+    let text = "第一句话写得比较长一些用来测试分段左移和跨句取文是否稳定可靠并且记账准确无误不会虚高。"
+      + "第二句话也写得长一点点方便验证回移记账不会虚高而且每一步都能对得上实际位移和剩余量。"
+      + "第三句话继续写长一些内容让总字数接近两百八十并且包含逗号，测试句内移动与跨句衔接。"
+      + "第四句话同样长一些并且包含多种标点，确认句界标点归属不会影响取文和回移的双确认。"
+      + "第五句话再加一些文字确保每句长度都不一样让取文步骤更接近真机上的长文本与日志长度。"
+      + "第六句话继续补充内容让取文步骤多一些并且回移时经过多个句界也不出错并且不误判。"
+      + "第七句话结束全文，总字数接近两百八十，回移双确认成功即可。"
+    XCTAssertGreaterThanOrEqual(text.count, 270)
+    XCTAssertLessThanOrEqual(text.count, 300)
+    assertFullCaptureAndRestore(text: text)
+    assertFullCaptureAndRestore(text: text, boundaryBelongsToPrevious: true)
+    let host = FakeSentenceHost(text: text)
+    let state = host.runCapture()
+    XCTAssertEqual(state.totalMoved, state.capturedText.count)
+  }
+
+  func testCrossSentenceRestoreCountsRequestedOneNotNewBeforeLength() {
+    // b58 真机：句末 after 空右移 1 格，宿主新快照 before 可能含整句甚至多句；
+    // 真实位移只能是请求的 1 格，不能拿 newBefore.count 充位移。
+    var state = AIPolishCursorRestoreState(
+      originalBefore: "最后一句。",
+      originalAfter: "尾",
+      moved: 120,
+      currentBefore: "倒数第二句。",
+      currentAfter: "")
+    let outcome = state.applyStep(
+      newBefore: "倒数第二句。最后一句。",
+      newAfter: "尾",
+      requestedRightOffset: 1)
+    XCTAssertEqual(outcome, .advanced(realDisplacement: 1))
+    XCTAssertEqual(state.restored, 1)
+    XCTAssertEqual(state.remaining, 119)
+  }
+
+  func testRestoreStopsOnDoubleConfirmationBeforeRemainingZero() {
+    // 到文末 after 空且 before 以 originalBefore 结尾即视为回位，
+    // 即使 remaining 仍 > 0 也必须停并判成功。
+    let state = AIPolishCursorRestoreState(
+      originalBefore: "最后一句。",
+      originalAfter: "",
+      moved: 120,
+      currentBefore: "倒数第二句。最后一句。",
+      currentAfter: "")
+    XCTAssertFalse(state.shouldContinue)
+    XCTAssertNil(state.confirmationError(
+      currentBefore: "倒数第二句。最后一句。",
+      currentAfter: ""))
+    XCTAssertEqual(state.remaining, 120)
   }
 
   func testCommaLongText280And2000DoesNotHang() {

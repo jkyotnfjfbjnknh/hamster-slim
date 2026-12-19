@@ -30,7 +30,7 @@ final class AIPolishCoordinator {
   var selectionChangeVersion = 0
   /// 请求代号：取消/重试/键盘消失后，旧任务晚到的回调不得覆盖新状态。
   var requestID = 0
-  /// 3.2.48/b58 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
+  /// 3.2.49/b59 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
   /// 日志数组由 AIPolishDebugLog.cappedLines 限长（保留头+最新行）。
   var debugLogLines: [String] = []
 
@@ -88,7 +88,7 @@ extension KeyboardInputViewController {
     walk(view)
   }
 
-  // MARK: - 临时日志（3.2.48/b58，坐实后下一版移除）
+  // MARK: - 临时日志（3.2.49/b59，坐实后下一版移除）
 
   private func resetAIPolishDebugLog() {
     let coordinator = AIPolishCoordinator.shared
@@ -145,7 +145,7 @@ extension KeyboardInputViewController {
     switch source {
     case .selection:
       guard let selected, !selected.isEmpty else { return }
-      // 3.2.48/b58：宿主 selectedText 可能被截断成首尾句双空格拼接；
+      // 3.2.49/b59：宿主 selectedText 可能被截断成首尾句双空格拼接；
       // 检测到疑似截断明确提示并停止，绝不静默送残文。
       guard !AIPolishRules.isSelectionLikelyTruncated(selected) else {
         coordinator.originalText = nil
@@ -263,7 +263,7 @@ extension KeyboardInputViewController {
       let version = coordinator.selectionChangeVersion
       let oldBefore = state.lastBefore
       let oldAfter = state.lastAfter
-      // 3.2.48/b58 按句取文：句内只左移到句首（不超过 before 长度）；
+      // 3.2.49/b59 按句取文：句内只左移到句首（不超过 before 长度）；
       // 到句首后只左移 1 格跨入上一句，绝不一次跨过多句漏取。
       let requested: Int
       if oldBefore.isEmpty {
@@ -462,6 +462,10 @@ extension KeyboardInputViewController {
     while state.shouldContinue {
       if Date() >= totalDeadline {
         appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "restore", message: "timeout"))
+        await bestEffortRestoreAIPolishCursor(
+          originalBefore: originalBefore,
+          originalAfter: originalAfter,
+          remainingHint: state.remaining)
         let nowBefore = proxy.documentContextBeforeInput ?? ""
         let nowAfter = proxy.documentContextAfterInput ?? ""
         appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
@@ -488,6 +492,10 @@ extension KeyboardInputViewController {
         ignoreCancellation: true)
       if !changed {
         appendAIPolishDebugLog(AIPolishDebugLog.failure(stage: "restore", message: "stuck-wait"))
+        await bestEffortRestoreAIPolishCursor(
+          originalBefore: originalBefore,
+          originalAfter: originalAfter,
+          remainingHint: state.remaining)
         let nowBefore = proxy.documentContextBeforeInput ?? ""
         let nowAfter = proxy.documentContextAfterInput ?? ""
         appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
@@ -505,6 +513,7 @@ extension KeyboardInputViewController {
         newBefore: newBefore,
         newAfter: newAfter,
         requestedRightOffset: requested)
+      let confirmedNow = state.isAtOriginal(before: newBefore, after: newAfter)
       let outcomeName: String
       let realRightDisplacement: Int
       switch outcome {
@@ -512,10 +521,10 @@ extension KeyboardInputViewController {
         outcomeName = "advanced"
         realRightDisplacement = real
       case .noMovement:
-        outcomeName = "noMovement"
+        outcomeName = confirmedNow ? "confirmed" : "noMovement"
         realRightDisplacement = 0
       case .inconsistent:
-        outcomeName = "inconsistent"
+        outcomeName = confirmedNow ? "confirmed" : "inconsistent"
         realRightDisplacement = 0
       }
       appendAIPolishDebugLog(AIPolishDebugLog.restoreStep(
@@ -528,7 +537,10 @@ extension KeyboardInputViewController {
         realRightDisplacement: realRightDisplacement,
         restored: state.restored,
         remaining: state.remaining,
-        outcome: outcomeName))
+        outcome: outcomeName,
+        moved: state.totalToRestore))
+      // 3.2.49/b59：双确认匹配即停、判成功，不以 remaining 清零为必要条件。
+      if confirmedNow { break }
       switch outcome {
       case .advanced:
         break
@@ -537,10 +549,16 @@ extension KeyboardInputViewController {
         appendAIPolishDebugLog(AIPolishDebugLog.failure(
           stage: "restore",
           message: String(describing: error)))
+        await bestEffortRestoreAIPolishCursor(
+          originalBefore: originalBefore,
+          originalAfter: originalAfter,
+          remainingHint: state.remaining)
+        let nowBefore = proxy.documentContextBeforeInput ?? ""
+        let nowAfter = proxy.documentContextAfterInput ?? ""
         appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
           errorText: String(describing: error),
-          currentBefore: newBefore,
-          currentAfter: newAfter,
+          currentBefore: nowBefore,
+          currentAfter: nowAfter,
           originalBefore: originalBefore,
           originalAfter: originalAfter))
         return error
@@ -549,10 +567,16 @@ extension KeyboardInputViewController {
         appendAIPolishDebugLog(AIPolishDebugLog.failure(
           stage: "restore",
           message: String(describing: error)))
+        await bestEffortRestoreAIPolishCursor(
+          originalBefore: originalBefore,
+          originalAfter: originalAfter,
+          remainingHint: state.remaining)
+        let nowBefore = proxy.documentContextBeforeInput ?? ""
+        let nowAfter = proxy.documentContextAfterInput ?? ""
         appendAIPolishDebugLog(AIPolishDebugLog.restoreConfirmation(
           errorText: String(describing: error),
-          currentBefore: newBefore,
-          currentAfter: newAfter,
+          currentBefore: nowBefore,
+          currentAfter: nowAfter,
           originalBefore: originalBefore,
           originalAfter: originalAfter))
         return error
@@ -571,6 +595,78 @@ extension KeyboardInputViewController {
       originalBefore: originalBefore,
       originalAfter: originalAfter))
     return error
+  }
+
+  /// 回移失败时的尽力补救：按快照差/剩余量再尝试把光标送回原位，
+  /// 最多几次、限时 1.5 秒；失败也不覆盖原始错误，只保证尽量不留半路。
+  @MainActor
+  private func bestEffortRestoreAIPolishCursor(
+    originalBefore: String,
+    originalAfter: String,
+    remainingHint: Int
+  ) async {
+    let proxy = textDocumentProxy
+    func confirmed(_ before: String, _ after: String) -> Bool {
+      AIPolishCursorRestoreState.matchesOriginal(
+        before: before,
+        after: after,
+        originalBefore: originalBefore,
+        originalAfter: originalAfter)
+    }
+    var before = proxy.documentContextBeforeInput ?? ""
+    var after = proxy.documentContextAfterInput ?? ""
+    if confirmed(before, after) { return }
+    let deadline = Date().addingTimeInterval(1.5)
+    var hint = max(0, remainingHint)
+    for _ in 0..<4 {
+      if Date() >= deadline { break }
+      let offset = Self.recoveryRightOffset(
+        before: before,
+        after: after,
+        originalBefore: originalBefore,
+        originalAfter: originalAfter,
+        remainingHint: hint)
+      guard offset > 0 else { break }
+      let coordinator = AIPolishCoordinator.shared
+      let version = coordinator.selectionChangeVersion
+      proxy.adjustTextPosition(byCharacterOffset: offset)
+      _ = await waitForAIPolishSelectionChange(
+        since: version,
+        oldBefore: before,
+        oldAfter: after,
+        stepTimeout: 0.4,
+        totalDeadline: deadline,
+        ignoreCancellation: true)
+      let newBefore = proxy.documentContextBeforeInput ?? ""
+      let newAfter = proxy.documentContextAfterInput ?? ""
+      if newBefore == before, newAfter == after { break }
+      before = newBefore
+      after = newAfter
+      if hint > 0 { hint = max(0, hint - offset) }
+      if confirmed(before, after) { break }
+    }
+  }
+
+  /// 估算回原位还需右移的格数：同句可用 after 后缀差；句末 after 空且 before 是
+  /// originalBefore 前缀时补足差值；否则退回剩余量 hint。
+  private static func recoveryRightOffset(
+    before: String,
+    after: String,
+    originalBefore: String,
+    originalAfter: String,
+    remainingHint: Int
+  ) -> Int {
+    if !originalAfter.isEmpty, after.hasSuffix(originalAfter) {
+      let d = after.count - originalAfter.count
+      if d > 0 { return remainingHint > 0 ? min(d, remainingHint) : d }
+    }
+    if originalAfter.isEmpty, after.isEmpty,
+       !originalBefore.isEmpty, originalBefore.hasPrefix(before) {
+      let d = originalBefore.count - before.count
+      if d > 0 { return remainingHint > 0 ? min(d, remainingHint) : d }
+    }
+    if remainingHint > 0 { return remainingHint }
+    return 0
   }
 
   // MARK: - 面板与请求

@@ -5,7 +5,7 @@
 //  AI 润色结果面板（3.2.43 最小闭环，3.2.44 结果区改可滚动视图并
 //  四边关闭 iOS 26 scroll edge effect，3.2.46 润色中隐藏所有按键并
 //  居中「润色中」、失败只留具体原因+取消、结果占满整个键盘）。
-//  3.2.48/b58 临时日志版：结果/失败面板内加可滚动日志区与「复制日志」
+//  3.2.49/b59 临时日志版：结果/失败面板内加可滚动日志区与「复制日志」
 //  按钮（临时，坐实宿主取文行为后下一版移除）；本版对日志显示限长并在
 //  「润色中」不渲染日志（懒加载），防止长文本日志压垮主线程/内存；
 //  只负责展示与回调，状态由控制器协调器持有。
@@ -76,7 +76,7 @@ final class AIPolishPanelView: UIView {
     resultLabel.translatesAutoresizingMaskIntoConstraints = false
     scrollView.addSubview(resultLabel)
 
-    // 3.2.48/b58 临时日志版：可滚动日志区（小号等宽字，位于结果下方）。
+    // 3.2.49/b59 临时日志版：可滚动日志区（小号等宽字，位于结果下方）。
     debugLogLabel.numberOfLines = 0
     debugLogLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
     debugLogLabel.textColor = .secondaryLabel
@@ -262,7 +262,7 @@ final class AIPolishPanelView: UIView {
     onReplace?()
   }
 
-  /// 3.2.48/b58 临时日志版：把日志放进剪贴板（候选栏粘贴提示已有现成机制）。
+  /// 3.2.49/b59 临时日志版：把日志放进剪贴板（候选栏粘贴提示已有现成机制）。
   @objc private func copyLogTapped() {
     UIPasteboard.general.string = debugLogText
     copyLogButton.setTitle("已复制", for: .normal)

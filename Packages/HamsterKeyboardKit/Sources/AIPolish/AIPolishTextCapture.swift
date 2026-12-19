@@ -2,7 +2,7 @@
 //  AIPolishTextCapture.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色纯逻辑按句取文（3.2.48/b58）：真机 b57 坐实宿主
+//  AI 润色纯逻辑按句取文（3.2.49/b59）：真机 b57/b58 坐实宿主
 //  documentContextBeforeInput/AfterInput 只给光标所在当前句。本版不再假设
 //  快照连续，而是：
 //  1) 在当前句内小步左移到句首（每次不超过 before 剩余长度）；
@@ -20,7 +20,7 @@ import Foundation
 public enum AIPolishTextCaptureError: Error, Equatable {
   /// 兼容旧名：取文未取全。
   case incomplete
-  /// 3.2.48/b58：明确标记「全文未取全」，绝不静默送出残文。
+  /// 3.2.49/b59：明确标记「全文未取全」，绝不静默送出残文。
   case captureIncomplete
   case timeout
   case inconsistent
@@ -102,7 +102,7 @@ public struct AIPolishCaptureState {
     capturedText = before
     totalMoved = 0
     steps = 0
-    // 3.2.48/b58：句首 before 为空不等于文首（前面可能还有句子），
+    // 3.2.49/b59：句首 before 为空不等于文首（前面可能还有句子），
     // 必须由循环再左移一次确认文首后才置 complete。
     isComplete = false
     stoppedByStepLimit = false
@@ -145,6 +145,7 @@ public struct AIPolishCaptureState {
         return .reachedStart
       }
       // 跨入上一句：newBefore+newAfter 即上一整句，前插。
+      // 3.2.49/b59：跨句步真实位移就是请求的 1 格，绝不拿新句 before/after 长度充位移。
       let real = 1
       capturedText = newSentence + capturedText
       totalMoved += real
@@ -185,9 +186,12 @@ public struct AIPolishCaptureState {
     }
 
     // 情况 3：句内请求却跨了句界（宿主一次移动超过请求或句界归属差异）。
-    // 被跨过距离 = 旧光标到旧句首(oldBefore.count) + 新句末到新光标(newAfter.count)。
+    // 被跨过距离 = 旧光标到旧句首(oldBefore.count) + 新句末到新光标(newAfter.count)，
+    // 但宿主实际移动量不可能超过本次请求量；3.2.49/b59 起按请求量封顶，
+    // 修掉多句快照/句界归属差异时把新句长度充作位移的虚高。
     // 新句整句前插；旧句若在初始句只捕获了 before，不包含 after，避免带入原光标后文本。
-    let real = oldBefore.count + newAfter.count
+    let computed = oldBefore.count + newAfter.count
+    let real = min(max(0, requestedLeftOffset), computed)
     guard real > 0, !newSentence.isEmpty else {
       stoppedByInconsistent = true
       return .inconsistent
@@ -214,7 +218,7 @@ public struct AIPolishCaptureState {
 
   /// 左移后的真实位移：优先用 after 后缀差 / before 前缀差，句界跳变时
   /// 退回 suffix(oldBefore)==prefix(newAfter) 重叠匹配；绝不直接采信请求量。
-  /// 3.2.48/b58 修复：oldAfter 为空时不得走 hasSuffix("") 恒真规则。
+  /// 3.2.49/b59 修复：oldAfter 为空时不得走 hasSuffix("") 恒真规则。
   public static func realDisplacement(
     oldBefore: String,
     oldAfter: String,
@@ -247,7 +251,7 @@ public struct AIPolishCaptureState {
   }
 
   /// 右移（回移光标）后的真实位移：与左移对称。
-  /// 3.2.48/b58 修复：避免空串前缀/后缀恒真造成跨句位移误算。
+  /// 3.2.49/b59 修复：避免空串前缀/后缀恒真造成跨句位移误算。
   public static func realRightDisplacement(
     oldBefore: String,
     oldAfter: String,

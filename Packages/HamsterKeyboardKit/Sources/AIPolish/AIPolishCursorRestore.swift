@@ -2,7 +2,7 @@
 //  AIPolishCursorRestore.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色纯逻辑光标恢复状态机（3.2.48/b58）：按句取文把光标向左移走后，
+//  AI 润色纯逻辑光标恢复状态机（3.2.49/b59）：按句取文把光标向左移走后，
 //  按句内小步/句界 1 格向右回移；每步确认宿主实际移动量，结束时用取文前
 //  记录的 before + after 快照双确认。未恢复时明确报错，控制器据此放弃
 //  替换、不动正文。只 import Foundation，可在 Linux 下抽文件验证。
@@ -57,11 +57,54 @@ public struct AIPolishCursorRestoreState {
   public private(set) var failure: AIPolishCursorRestoreError?
 
   public var remaining: Int { max(0, totalToRestore - restored) }
-  public var isFinished: Bool { remaining == 0 }
 
-  /// 是否还应继续右移。
+  /// 3.2.49/b59：回移成功以 originalBefore/originalAfter 双确认匹配为准；
+  /// remaining 只作参考/防死循环上限，不再作为成功必要条件。
+  public var isConfirmed: Bool {
+    Self.matchesOriginal(
+      before: lastBefore,
+      after: lastAfter,
+      originalBefore: originalBefore,
+      originalAfter: originalAfter)
+  }
+
+  public var isFinished: Bool { isConfirmed }
+
+  public func isAtOriginal(before: String, after: String) -> Bool {
+    Self.matchesOriginal(
+      before: before,
+      after: after,
+      originalBefore: originalBefore,
+      originalAfter: originalAfter)
+  }
+
+  /// 是否还应继续右移：已双确认匹配立即停；remaining 清零仅作防死循环上限。
   public var shouldContinue: Bool {
-    failure == nil && remaining > 0 && steps < Self.maxSteps
+    failure == nil && !isConfirmed && remaining > 0 && steps < Self.maxSteps
+  }
+
+  /// 句末标点：用于确认文末额外前缀是完整前文，避免上一句尾部恰好与
+  /// originalBefore 同字时误判已回位（共享字回归）。
+  private static let sentenceTerminators: Set<Character> = ["。", "！", "？", "!", "?", "\n"]
+
+  /// 双确认：完全一致；或到文末（after 均空）且 before 以 originalBefore 结尾
+  /// （before 若多出前缀，前缀须以句末标点收尾，确认是更早的完整句子而非同字巧合）。
+  public static func matchesOriginal(
+    before: String,
+    after: String,
+    originalBefore: String,
+    originalAfter: String
+  ) -> Bool {
+    if before == originalBefore, after == originalAfter { return true }
+    if originalAfter.isEmpty, after.isEmpty {
+      if originalBefore.isEmpty { return before.isEmpty }
+      guard before.hasSuffix(originalBefore) else { return false }
+      if before == originalBefore { return true }
+      let extra = before.dropLast(originalBefore.count)
+      guard let last = extra.last, sentenceTerminators.contains(last) else { return false }
+      return true
+    }
+    return false
   }
 
   /// 下一步应请求的右移格数：
@@ -110,18 +153,20 @@ public struct AIPolishCursorRestoreState {
       return .noMovement
     }
 
+    let limit = max(0, requestedRightOffset)
     let real: Int
     if oldAfter.isEmpty {
-      // 句末（after 为空）右移跨入下一句：新句 before 长度即实际右移量。
+      // 3.2.49/b59：句末（after 为空）右移跨入下一句，真实位移就是请求量（1 格），
+      // 绝不拿新句 before 长度充位移（b58 真机 68/42/56... 虚高根因）。
       guard newSentence != oldSentence else {
         failure = .inconsistent
         return .inconsistent
       }
-      guard !newBefore.isEmpty else {
+      guard limit > 0 else {
         failure = .inconsistent
         return .inconsistent
       }
-      real = newBefore.count
+      real = limit
     } else if newSentence == oldSentence {
       // 同一句内右移：newBefore 必须是 oldBefore 的扩展，newAfter 是 oldAfter 去掉被跨过部分。
       guard newBefore.hasPrefix(oldBefore), newBefore.count > oldBefore.count else {
@@ -135,16 +180,18 @@ public struct AIPolishCursorRestoreState {
       }
       real = movedPart.count
     } else {
-      // 句内请求却跨了句界：旧光标到旧句末(oldAfter.count) + 新句首到新光标(newBefore.count)。
-      let d = oldAfter.count + newBefore.count
-      guard d > 0 else {
+      // 句内请求却跨了句界：旧光标到旧句末(oldAfter.count) + 新句首到新光标(newBefore.count)，
+      // 但实际移动量不超过本次请求量，按请求量封顶防虚高。
+      let computed = oldAfter.count + newBefore.count
+      real = min(limit, computed)
+      guard real > 0 else {
         failure = .inconsistent
         return .inconsistent
       }
-      real = d
     }
 
-    guard real > 0, real <= remaining else {
+    // 3.2.49/b59：remaining 只作参考，不再用 real <= remaining 把真移动判成 inconsistent。
+    guard real > 0 else {
       failure = .inconsistent
       return .inconsistent
     }
@@ -154,31 +201,29 @@ public struct AIPolishCursorRestoreState {
     lastBefore = newBefore
     lastAfter = newAfter
 
-    if restored < totalToRestore, steps >= Self.maxSteps {
+    // 已双确认回位立即判成功；未回位且步数到顶才记 stepLimit。
+    if !isConfirmed, steps >= Self.maxSteps {
       failure = .stepLimit
     }
     return .advanced(realDisplacement: real)
   }
 
-  /// 最终 before + after 双确认：位移已还清，且当前快照与取文前记录一致。
-  /// 返回 nil 表示已恢复；否则返回具体失败原因。
+  /// 最终 before + after 双确认：匹配即成功（不以 remaining 清零为必要条件）；
+  /// 匹配失败才返回具体失败原因。
   public func confirmationError(
     currentBefore: String,
     currentAfter: String
   ) -> AIPolishCursorRestoreError? {
+    if isAtOriginal(before: currentBefore, after: currentAfter) { return nil }
     if let failure { return failure }
-    guard remaining == 0 else { return .notRestored }
-    guard currentBefore == originalBefore, currentAfter == originalAfter else {
-      return .notRestored
-    }
-    return nil
+    return .notRestored
   }
 
   // MARK: - 真实右移位移
 
   /// 右移后的真实位移：优先用 before 前缀差 / after 后缀差，句界跳变时
   /// 退回 suffix(newBefore)==prefix(oldAfter) 重叠匹配；绝不直接采信请求量。
-  /// 3.2.48/b58 修复空串前缀/后缀恒真陷阱。
+  /// 3.2.49/b59 修复空串前缀/后缀恒真陷阱。
   public static func realRightDisplacement(
     oldBefore: String,
     oldAfter: String,

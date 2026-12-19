@@ -2,7 +2,7 @@
 //  AIPolishDebugLog.swift
 //  HamsterKit
 //
-//  AI 润色临时日志版（3.2.48/b58）：只负责把真机取文/恢复/请求/替换过程
+//  AI 润色临时日志版（3.2.49/b59）：只负责把真机取文/恢复/请求/替换过程
 //  格式化成可读文本行，供面板显示与复制发回。纯逻辑、只 import Foundation，
 //  不含任何地址、不落盘、不外传；坐实宿主行为后下一版移除。
 //
@@ -11,14 +11,14 @@ import Foundation
 
 public enum AIPolishDebugLog {
   /// 临时日志版标识（坐实后下一版移除）。
-  public static let temporaryVersion = "3.2.48/b58"
+  public static let temporaryVersion = "3.2.49/b59"
 
   /// 日志头：明确标注临时日志版。
   public static func header() -> String {
     "[AIPolish DEBUG LOG \(temporaryVersion)] 临时日志版：仅本地内存，坐实后下一版移除"
   }
 
-  /// 单字段最大显示字符数（3.2.48/b58 限长防崩：长文只留首尾 + 省略量）。
+  /// 单字段最大显示字符数（3.2.49/b59 限长防崩：长文只留首尾 + 省略量）。
   public static let maxFieldCharacters = 200
   /// 日志行数上限（保留首行头 + 最新若干行）。
   public static let maxLogLines = 80
@@ -94,7 +94,7 @@ public enum AIPolishDebugLog {
   }
 
   /// 左移真实位移规则诊断：与 AIPolishCaptureState.realDisplacement 同口径，
-  /// 只读不改行为。3.2.48/b58 起 oldAfter 为空时跳过 rule1（修 hasSuffix("") 恒真误算）。
+  /// 只读不改行为。3.2.49/b59 起 oldAfter 为空时跳过 rule1（修 hasSuffix("") 恒真误算）。
   public static func leftDisplacementRule(
     oldBefore: String,
     oldAfter: String,
@@ -168,7 +168,8 @@ public enum AIPolishDebugLog {
     "[capture-finish] \(textField("captured", capturedText)) "
       + "isComplete=\(isComplete) isTruncated=\(isTruncated) "
       + "initialBeforeEmpty=\(initialBeforeEmpty) "
-      + "totalMoved=\(totalMoved) steps=\(steps) failure=\(failure ?? "none")"
+      + "totalMoved=\(totalMoved) steps=\(steps) failure=\(failure ?? "none") "
+      + "moved=\(totalMoved) capturedLen=\(capturedText.count)"
   }
 
   /// isComplete 判定与原因（把状态机的几个停止位摊开，真机一眼看出卡在哪）。
@@ -217,7 +218,7 @@ public enum AIPolishDebugLog {
       + "\(textField("originalAfter", originalAfter))"
   }
 
-  /// 回移光标每一步：请求量、移动后快照、真实位移、已恢复/剩余。
+  /// 回移光标每一步：请求量、移动后快照、真实位移、已恢复/剩余；可带总 moved 便于一眼核对。
   public static func restoreStep(
     step: Int,
     requestedRightOffset: Int,
@@ -228,13 +229,15 @@ public enum AIPolishDebugLog {
     realRightDisplacement: Int,
     restored: Int,
     remaining: Int,
-    outcome: String
+    outcome: String,
+    moved: Int? = nil
   ) -> String {
     "[restore-step step=\(step)] req=+\(requestedRightOffset) "
       + "\(textField("oldBefore", oldBefore)) \(textField("oldAfter", oldAfter)) "
       + "\(textField("newBefore", newBefore)) \(textField("newAfter", newAfter)) "
       + "real=\(realRightDisplacement) restored=\(restored) remaining=\(remaining) "
       + "outcome=\(outcome)"
+      + (moved.map { " moved=\($0)" } ?? "")
   }
 
   /// 最终 before+after 双确认结果（当前快照 vs 取文前快照）。

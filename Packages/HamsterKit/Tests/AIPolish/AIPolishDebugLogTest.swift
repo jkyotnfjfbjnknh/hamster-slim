@@ -2,7 +2,7 @@
 //  AIPolishDebugLogTest.swift
 //  HamsterKitTests
 //
-//  AI 润色临时日志版（3.2.48/b58）格式化纯逻辑单测：只验证日志文本拼装与
+//  AI 润色临时日志版（3.2.49/b59）格式化纯逻辑单测：只验证日志文本拼装与
 //  硬伤诊断标记，不改取文/替换行为。坐实宿主行为后下一版随日志一起移除。
 //
 
@@ -13,7 +13,7 @@ import XCTest
 
 final class AIPolishDebugLogTest: XCTestCase {
   func testHeaderAndTextFieldsQuoteLengthAndFullText() {
-    XCTAssertTrue(AIPolishDebugLog.header().contains("3.2.48/b58"))
+    XCTAssertTrue(AIPolishDebugLog.header().contains("3.2.49/b59"))
     XCTAssertTrue(AIPolishDebugLog.header().contains("临时日志版"))
 
     XCTAssertEqual(AIPolishDebugLog.quote(nil), "<nil>")
@@ -57,7 +57,7 @@ final class AIPolishDebugLogTest: XCTestCase {
   }
 
   func testLeftDisplacementRuleSkipsEmptyOldAfterTrap() {
-    // 3.2.48/b58 已修硬伤 1：oldAfter 为空时跳过 hasSuffix("") 规则，
+    // 3.2.49/b59 已修硬伤 1：oldAfter 为空时跳过 hasSuffix("") 规则，
     // 落到规则 2（newBefore 是 oldBefore 前缀）。
     XCTAssertEqual(
       AIPolishDebugLog.leftDisplacementRule(
