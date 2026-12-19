@@ -23,6 +23,8 @@ public enum AIPolishPhase: Equatable {
   case idle
   case requesting(original: String, target: AIPolishTarget)
   case result(original: String, polished: String, target: AIPolishTarget)
+  /// 3.2.46: 失败态——面板保留并显示具体失败原因，提供「取消」返回输入法。
+  case failed(reason: String)
 }
 
 public struct AIPolishReplacement: Equatable {
@@ -111,6 +113,18 @@ public struct AIPolishStateMachine: Equatable {
     return false
   }
 
+  /// 3.2.46: 失败态（面板显示原因 + 取消）。
+  public var isShowingFailure: Bool {
+    if case .failed = phase { return true }
+    return false
+  }
+
+  /// 3.2.46: 失败态的具体原因文案。
+  public var failureReason: String? {
+    guard case .failed(let reason) = phase else { return nil }
+    return reason
+  }
+
   /// 3.2.45: 结果态对应的润色对象（非结果态为 nil）。
   public var resultTarget: AIPolishTarget? {
     guard case .result(_, _, let target) = phase else { return nil }
@@ -140,11 +154,19 @@ public struct AIPolishStateMachine: Equatable {
     return true
   }
 
-  /// requesting → idle（超时/失败/取消后恢复可用）。
+  /// requesting → failed(reason)（3.2.46：失败后面板保留具体原因，等用户点取消）。
   @discardableResult
-  public mutating func fail() -> Bool {
+  public mutating func fail(reason: String = "润色失败，请稍后再试") -> Bool {
     guard case .requesting = phase else { return false }
-    phase = .idle
+    phase = .failed(reason: reason)
+    return true
+  }
+
+  /// 3.2.46: 任意阶段 → failed(reason)。用于本地预检失败（地址、选区超限等）
+  /// 也走同一个「失败原因 + 取消」面板。
+  @discardableResult
+  public mutating func presentFailure(reason: String) -> Bool {
+    phase = .failed(reason: reason)
     return true
   }
 
@@ -227,6 +249,416 @@ public struct AIPolishBackwardCaptureState: Equatable {
     return true
   }
 
+  /// 3.2.46: 句界/段界恢复用。宿主在句界处把前文截断成空串时，向左 1 格越过边界，
+  /// 用 documentContextAfterInput 里补回的 gap（跨过的那几个字符）把更早前文与已取文本接起来。
+  @discardableResult
+  public mutating func acceptEarlierContext(_ earlier: String, bridgingGap gap: String) -> Bool {
+    guard !earlier.isEmpty else { return false }
+    captured = AIPolishLogic.suffixLimited(earlier + gap + captured, maxLength: maxLength)
+    chunk = earlier
+    return true
+  }
+
+  /// 3.2.46: 从新光标位置的 after 里取出「新光标与旧 chunk 之间」的 gap。
+  /// 宿主把光标落在句号前、或跨句界时 before 可能只给到句号前，after 开头会带上
+  /// 被跨过的标点；把它插回 earlier 与 captured 之间，避免丢字。
+  public func gapBeforeChunk(in after: String) -> String {
+    guard !chunk.isEmpty, let range = after.range(of: chunk) else { return "" }
+    return String(after[after.startIndex ..< range.lowerBound])
+  }
+
   /// 把光标移回原位置的右移量。
   public var restoreOffset: Int { movedCharacters }
+}
+
+/// 3.2.46: 向左分段取文驱动器（可注入环境，单测用假宿主/假时钟驱动，不依赖 UIKit）。
+///
+/// 根因修复要点：
+/// 1. 宿主对 adjustTextPosition 的响应是异步的：每步移动后同时订阅 selectionDidChange
+///    回调并轮询兜底，等到 documentContextBeforeInput / documentContextAfterInput 真的
+///    变化再读下一段，而不是固定 80ms 就放弃。
+/// 2. 有的宿主在句界/段界把 documentContextBeforeInput 截断成空串：移动生效但新前文为空时，
+///    再向左探 1 格，用 documentContextAfterInput 里补回跨过的 gap 字符后继续拼接。
+/// 3. 每步有超时、整趟有总超时；结束（成功/超时/取消）都按实际生效的向左移动量把光标
+///    移回原位，并回报 cursorRestored 供调用方决定是否继续发请求/替换。
+public final class AIPolishBackwardCaptureDriver {
+  public struct Environment {
+    public var readBefore: () -> String?
+    public var readAfter: () -> String?
+    public var adjust: (Int) -> Void
+    public var observeSelectionChange: (@escaping () -> Void) -> () -> Void
+    public var scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
+    public var now: () -> TimeInterval
+
+    public init(
+      readBefore: @escaping () -> String?,
+      readAfter: @escaping () -> String?,
+      adjust: @escaping (Int) -> Void,
+      observeSelectionChange: @escaping (@escaping () -> Void) -> () -> Void,
+      scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void,
+      now: @escaping () -> TimeInterval
+    ) {
+      self.readBefore = readBefore
+      self.readAfter = readAfter
+      self.adjust = adjust
+      self.observeSelectionChange = observeSelectionChange
+      self.scheduleAfter = scheduleAfter
+      self.now = now
+    }
+  }
+
+  public struct Options {
+    public var maxLength: Int
+    public var maxBackwardSteps: Int
+    public var maxBoundaryProbes: Int
+    public var pollInterval: TimeInterval
+    public var stepTimeout: TimeInterval
+    public var restoreTimeout: TimeInterval
+    public var totalTimeout: TimeInterval
+
+    public init(
+      maxLength: Int = AIPolishLogic.maximumContextLength,
+      maxBackwardSteps: Int = AIPolishLogic.maximumBackwardCaptureSteps,
+      maxBoundaryProbes: Int = 8,
+      pollInterval: TimeInterval = 0.02,
+      stepTimeout: TimeInterval = 0.5,
+      restoreTimeout: TimeInterval = 0.8,
+      totalTimeout: TimeInterval = 5.0
+    ) {
+      self.maxLength = maxLength
+      self.maxBackwardSteps = maxBackwardSteps
+      self.maxBoundaryProbes = maxBoundaryProbes
+      self.pollInterval = pollInterval
+      self.stepTimeout = stepTimeout
+      self.restoreTimeout = restoreTimeout
+      self.totalTimeout = totalTimeout
+    }
+  }
+
+  public struct Result: Equatable {
+    public let captured: String
+    public let restoreOffset: Int
+    public let cursorRestored: Bool
+    /// 3.2.46: 是否因宿主不响应/超时而提前中止（此时 captured 可能不完整，调用方应提示失败而不是拿残段去润色）。
+    public let captureIncomplete: Bool
+
+    public init(captured: String, restoreOffset: Int, cursorRestored: Bool, captureIncomplete: Bool = false) {
+      self.captured = captured
+      self.restoreOffset = restoreOffset
+      self.cursorRestored = cursorRestored
+      self.captureIncomplete = captureIncomplete
+    }
+  }
+
+  private let environment: Environment
+  private let options: Options
+  private let initialBefore: String
+  private let initialAfter: String
+  private var state: AIPolishBackwardCaptureState
+  private var movedCharacters = 0
+  /// 已发出但宿主尚未确认生效的向左移动量（取消/超时时用来对齐回移量）。
+  private var pendingMoveOffset = 0
+  private var steps = 0
+  private var boundaryProbes = 0
+  private var finished = false
+  private var completion: ((Result) -> Void)?
+  private var deadline: TimeInterval = 0
+  private var waitToken = 0
+  private var waitCleanup: (() -> Void)?
+
+  public init(environment: Environment, options: Options = Options()) {
+    self.environment = environment
+    self.options = options
+    let before = environment.readBefore() ?? ""
+    self.initialBefore = before
+    self.initialAfter = environment.readAfter() ?? ""
+    self.state = AIPolishBackwardCaptureState(initialBefore: before, maxLength: options.maxLength)
+  }
+
+  public func start(completion: @escaping (Result) -> Void) {
+    guard !finished else { return }
+    self.completion = completion
+    deadline = environment.now() + options.totalTimeout
+    guard state.nextBackwardOffset != nil else {
+      completeWithoutMoving()
+      return
+    }
+    probeNext()
+  }
+
+  /// 取消：停止等待并把光标移回原位，不再回调 completion。
+  /// 若有一笔 adjust 已发出但宿主还没确认，先等它落定（或超时）再把已生效的
+  /// 移动量一并移回，避免回移量算少/算多导致光标错位。
+  public func cancel() {
+    guard !finished else { return }
+    finished = true
+    waitToken += 1
+    waitCleanup?()
+    waitCleanup = nil
+    completion = nil
+    let pending = pendingMoveOffset
+    pendingMoveOffset = 0
+    guard pending > 0 else {
+      let offset = movedCharacters
+      guard offset > 0 else { return }
+      environment.adjust(offset)
+      return
+    }
+    let beforeSnapshot = environment.readBefore() ?? ""
+    let afterSnapshot = environment.readAfter() ?? ""
+    waitForChange(
+      timeout: options.stepTimeout,
+      condition: { [weak self] in
+        guard let self else { return false }
+        return (self.environment.readBefore() ?? "") != beforeSnapshot ||
+          (self.environment.readAfter() ?? "") != afterSnapshot
+      }
+    ) { changed in
+      // 强引用 self，保证取消后驱动器活到把回移指令发出去。
+      let offset = self.movedCharacters + (changed ? pending : 0)
+      if offset > 0 { self.environment.adjust(offset) }
+    }
+  }
+
+  // MARK: - 探测
+
+  private func completeWithoutMoving() {
+    guard !finished else { return }
+    finished = true
+    let result = Result(captured: state.captured, restoreOffset: 0, cursorRestored: true, captureIncomplete: false)
+    let callback = completion
+    completion = nil
+    callback?(result)
+  }
+
+  private func probeNext() {
+    guard !finished else { return }
+    if environment.now() >= deadline {
+      finish(incomplete: true)
+      return
+    }
+    guard steps < options.maxBackwardSteps, let offset = state.nextBackwardOffset else {
+      finish()
+      return
+    }
+    let beforeSnapshot = environment.readBefore() ?? ""
+    guard beforeSnapshot == state.chunk else {
+      finish(incomplete: true)
+      return
+    }
+    pendingMoveOffset = offset
+    environment.adjust(-offset)
+    steps += 1
+    let remaining = max(0, deadline - environment.now())
+    let timeout = min(options.stepTimeout, remaining)
+    // 3.2.46 根因修复：宿主先更新 after、后更新 before 时，不能一看到 after 变化
+    // 就立刻读 before（会读到旧前文并提前收工）；这里必须等到 before 真变了。
+    waitForChange(timeout: timeout, condition: { [weak self] in
+      (self?.environment.readBefore() ?? "") != beforeSnapshot
+    }) { [weak self] changed in
+      guard let self, !self.finished else { return }
+      guard changed else {
+        self.pendingMoveOffset = 0
+        self.finish(incomplete: true)
+        return
+      }
+      self.pendingMoveOffset = 0
+      self.movedCharacters += offset
+      let newBefore = self.environment.readBefore() ?? ""
+      let newAfter = self.environment.readAfter() ?? ""
+      if newBefore.isEmpty {
+        self.boundaryProbes = 0
+        self.recoverFromBoundary(before: newBefore, after: newAfter)
+        return
+      }
+      guard newBefore != self.state.chunk else {
+        self.finish(incomplete: true)
+        return
+      }
+      let gap = self.state.gapBeforeChunk(in: newAfter)
+      guard self.state.acceptEarlierContext(newBefore, bridgingGap: gap) else {
+        self.finish(incomplete: true)
+        return
+      }
+      self.probeNext()
+    }
+  }
+
+  /// 宿主在句界/段界返回空前文时：向左探 1 格，从 after 里补回跨过的 gap 字符后继续。
+  private func recoverFromBoundary(before: String, after: String) {
+    guard !finished else { return }
+    if environment.now() >= deadline {
+      finish(incomplete: true)
+      return
+    }
+    guard boundaryProbes < options.maxBoundaryProbes else {
+      finish(incomplete: true)
+      return
+    }
+    let beforeSnapshot = before
+    let afterSnapshot = after
+    pendingMoveOffset = 1
+    environment.adjust(-1)
+    boundaryProbes += 1
+    let remaining = max(0, deadline - environment.now())
+    let timeout = min(options.stepTimeout, remaining)
+    // 这里要等 before 真的从空串变成更早的前文；只等 after 变会读到滞后的空 before。
+    waitForChange(timeout: timeout, condition: { [weak self] in
+      (self?.environment.readBefore() ?? "") != beforeSnapshot
+    }) { [weak self] changed in
+      guard let self, !self.finished else { return }
+      let currentAfter = self.environment.readAfter() ?? ""
+      self.pendingMoveOffset = 0
+      guard changed else {
+        if currentAfter != afterSnapshot {
+          // 移动已生效（after 变了），但宿主在这一格仍只给空前文：计入回移量继续向左探。
+          self.movedCharacters += 1
+          if self.boundaryProbes < self.options.maxBoundaryProbes,
+             self.environment.now() < self.deadline {
+            self.recoverFromBoundary(before: "", after: currentAfter)
+          } else {
+            self.finish(incomplete: true)
+          }
+        } else {
+          // before/after 都没变：这次 -1 没生效，多半已到文档开头，captured 是完整的。
+          self.finish(incomplete: false)
+        }
+        return
+      }
+      self.movedCharacters += 1
+      let newBefore = self.environment.readBefore() ?? ""
+      let gap = self.state.gapBeforeChunk(in: currentAfter)
+      guard self.state.acceptEarlierContext(newBefore, bridgingGap: gap) else {
+        self.finish(incomplete: true)
+        return
+      }
+      self.boundaryProbes = 0
+      self.probeNext()
+    }
+  }
+
+  // MARK: - 回移
+
+  private func finish(incomplete: Bool = false) {
+    guard !finished else { return }
+    finished = true
+    waitToken += 1
+    waitCleanup?()
+    waitCleanup = nil
+    let offset = movedCharacters
+    let callback = completion
+    completion = nil
+    guard offset > 0 else {
+      callback?(Result(
+        captured: state.captured,
+        restoreOffset: 0,
+        cursorRestored: true,
+        captureIncomplete: incomplete))
+      return
+    }
+    restoreCursor(offset: offset) { [weak self] restored in
+      guard let self else { return }
+      callback?(Result(
+        captured: self.state.captured,
+        restoreOffset: offset,
+        cursorRestored: restored,
+        captureIncomplete: incomplete))
+    }
+  }
+
+  private func restoreCursor(offset: Int, completion: @escaping (Bool) -> Void) {
+    environment.adjust(offset)
+    waitToken += 1
+    let token = waitToken
+    let startedAt = environment.now()
+    var settled = false
+    var unsubscribe: (() -> Void)?
+
+    func settle(_ restored: Bool) {
+      guard !settled else { return }
+      settled = true
+      unsubscribe?()
+      unsubscribe = nil
+      if token == self.waitToken { self.waitCleanup = nil }
+      completion(restored)
+    }
+
+    func restoredNow() -> Bool {
+      (self.environment.readBefore() ?? "") == self.initialBefore &&
+        (self.environment.readAfter() ?? "") == self.initialAfter
+    }
+
+    func poll() {
+      guard !settled, token == self.waitToken else { return }
+      if restoredNow() {
+        settle(true)
+        return
+      }
+      if self.environment.now() - startedAt >= self.options.restoreTimeout {
+        settle(false)
+        return
+      }
+      self.environment.scheduleAfter(self.options.pollInterval) { poll() }
+    }
+
+    self.waitCleanup = {
+      settled = true
+      unsubscribe?()
+      unsubscribe = nil
+    }
+
+    unsubscribe = self.environment.observeSelectionChange { [weak self] in
+      guard let self, !settled, token == self.waitToken else { return }
+      if restoredNow() { settle(true) }
+    }
+    poll()
+  }
+
+  // MARK: - 等宿主刷新
+
+  private func waitForChange(
+    timeout: TimeInterval,
+    condition: @escaping () -> Bool,
+    completion: @escaping (Bool) -> Void
+  ) {
+    waitToken += 1
+    let token = waitToken
+    let startedAt = environment.now()
+    var settled = false
+    var unsubscribe: (() -> Void)?
+
+    func settle(_ changed: Bool) {
+      guard !settled else { return }
+      settled = true
+      unsubscribe?()
+      unsubscribe = nil
+      if token == self.waitToken { self.waitCleanup = nil }
+      completion(changed)
+    }
+
+    func poll() {
+      guard !settled, token == self.waitToken else { return }
+      if condition() {
+        settle(true)
+        return
+      }
+      if self.environment.now() - startedAt >= timeout {
+        settle(false)
+        return
+      }
+      self.environment.scheduleAfter(self.options.pollInterval) { poll() }
+    }
+
+    self.waitCleanup = {
+      settled = true
+      unsubscribe?()
+      unsubscribe = nil
+    }
+
+    unsubscribe = self.environment.observeSelectionChange { [weak self] in
+      guard let self, !settled, token == self.waitToken else { return }
+      if condition() { settle(true) }
+    }
+    poll()
+  }
 }

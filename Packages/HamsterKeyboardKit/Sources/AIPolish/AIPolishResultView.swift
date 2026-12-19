@@ -51,9 +51,43 @@ final class AIPolishResultView: UIView {
     return label
   }()
 
+  /// 3.2.46: 请求中态居中显示的「正在润色…」标签（整个结果面板区域居中）。
+  private let polishingLabel: UILabel = {
+    let label = UILabel()
+    label.text = "正在润色…"
+    label.font = UIFont.systemFont(ofSize: 16, weight: .medium)
+    label.textColor = .secondaryLabel
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.isHidden = true
+    return label
+  }()
+
+  /// 3.2.46: 失败态居中显示的具体失败原因。
+  private let failureLabel: UILabel = {
+    let label = UILabel()
+    label.font = UIFont.systemFont(ofSize: 16, weight: .medium)
+    label.textColor = .label
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.isHidden = true
+    return label
+  }()
+
   private lazy var cancelButton: UIButton = makeButton(title: "取消", background: .secondarySystemFill, titleColor: .label)
   private lazy var retryButton: UIButton = makeButton(title: "重新润色", background: .secondarySystemFill, titleColor: .label)
   private lazy var replaceButton: UIButton = makeButton(title: "替换", background: .systemBlue, titleColor: .white)
+
+  private lazy var buttonStack: UIStackView = {
+    let stack = UIStackView(arrangedSubviews: [cancelButton, retryButton, replaceButton])
+    stack.axis = .horizontal
+    stack.spacing = 10
+    stack.distribution = .fillEqually
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    return stack
+  }()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -84,13 +118,9 @@ final class AIPolishResultView: UIView {
     addSubview(titleLabel)
     addSubview(scrollView)
     scrollView.addSubview(resultLabel)
-
-    let stack = UIStackView(arrangedSubviews: [cancelButton, retryButton, replaceButton])
-    stack.axis = .horizontal
-    stack.spacing = 10
-    stack.distribution = .fillEqually
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
+    addSubview(buttonStack)
+    addSubview(polishingLabel)
+    addSubview(failureLabel)
 
     cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
     retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
@@ -104,7 +134,7 @@ final class AIPolishResultView: UIView {
       scrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      scrollView.bottomAnchor.constraint(equalTo: stack.topAnchor, constant: -10),
+      scrollView.bottomAnchor.constraint(equalTo: buttonStack.topAnchor, constant: -10),
 
       resultLabel.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 2),
       resultLabel.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: 0),
@@ -112,13 +142,58 @@ final class AIPolishResultView: UIView {
       resultLabel.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
       resultLabel.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
 
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+      buttonStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      buttonStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+      buttonStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+
+      polishingLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+      polishingLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+      polishingLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+      polishingLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+
+      failureLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+      failureLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+      failureLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+      failureLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+      failureLabel.bottomAnchor.constraint(lessThanOrEqualTo: buttonStack.topAnchor, constant: -10),
     ])
   }
 
+  /// 3.2.46: 请求中态——结果面板区域中心显示「正在润色…」，并保留「取消」按钮
+  /// 让用户能中止取文/请求返回正常输入法。
+  func showPolishing() {
+    titleLabel.isHidden = true
+    scrollView.isHidden = true
+    polishingLabel.isHidden = false
+    failureLabel.isHidden = true
+    buttonStack.isHidden = false
+    cancelButton.isHidden = false
+    retryButton.isHidden = true
+    replaceButton.isHidden = true
+  }
+
+  /// 3.2.46: 失败态——面板中心显示具体失败原因，只保留「取消」按钮返回输入法。
+  func showFailure(reason: String) {
+    titleLabel.isHidden = true
+    scrollView.isHidden = true
+    polishingLabel.isHidden = true
+    failureLabel.isHidden = false
+    failureLabel.text = "润色失败\n\(reason)"
+    buttonStack.isHidden = false
+    cancelButton.isHidden = false
+    retryButton.isHidden = true
+    replaceButton.isHidden = true
+  }
+
   func update(result: String) {
+    titleLabel.isHidden = false
+    scrollView.isHidden = false
+    polishingLabel.isHidden = true
+    failureLabel.isHidden = true
+    buttonStack.isHidden = false
+    cancelButton.isHidden = false
+    retryButton.isHidden = false
+    replaceButton.isHidden = false
     resultLabel.text = result
     scrollView.setContentOffset(.zero, animated: false)
   }

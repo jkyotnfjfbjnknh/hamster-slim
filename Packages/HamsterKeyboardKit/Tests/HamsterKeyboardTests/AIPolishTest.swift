@@ -26,6 +26,129 @@ private final class StubAIPolishTransport: AIPolishTransport {
   }
 }
 
+
+private final class FakeAIPolishClock {
+  private final class Task {
+    let id: Int
+    let deadline: TimeInterval
+    let block: () -> Void
+
+    init(id: Int, deadline: TimeInterval, block: @escaping () -> Void) {
+      self.id = id
+      self.deadline = deadline
+      self.block = block
+    }
+  }
+
+  var now: TimeInterval = 0
+  private var nextID = 0
+  private var tasks: [Task] = []
+
+  func schedule(after delay: TimeInterval, block: @escaping () -> Void) {
+    nextID += 1
+    tasks.append(Task(id: nextID, deadline: now + max(0, delay), block: block))
+  }
+
+  func advance(by interval: TimeInterval) {
+    let target = now + interval
+    while true {
+      let due = tasks
+        .filter { $0.deadline <= target }
+        .sorted { lhs, rhs in
+          if lhs.deadline != rhs.deadline { return lhs.deadline < rhs.deadline }
+          return lhs.id < rhs.id
+        }
+      guard let task = due.first else { break }
+      tasks.removeAll { $0.id == task.id }
+      if task.deadline > now { now = task.deadline }
+      task.block()
+    }
+    if target > now { now = target }
+  }
+}
+
+/// 3.2.46: 假宿主——模拟只给最后一句/句界截断/异步刷新/不响应移动/不回移等行为。
+private final class FakeAIPolishHost {
+  var characters: [Character]
+  var cursor: Int
+  var adjustOffsets: [Int] = []
+  var applyDelay: TimeInterval = 0
+  var ignoreMoves = false
+  var ignorePositiveMoves = false
+  /// 3.2.46: 模拟宿主先更新 after、before 晚一拍才刷新（真机可能发生）。
+  var beforeLag: TimeInterval = 0
+  private var laggedBefore: String?
+  private var beforeLagUntil: TimeInterval?
+  var clock: FakeAIPolishClock?
+  var beforeProvider: (String, Int) -> String
+  var afterProvider: (String, Int) -> String
+  private var observers: [Int: () -> Void] = [:]
+  private var nextObserverID = 0
+
+  init(
+    text: String,
+    cursor: Int? = nil,
+    beforeProvider: @escaping (String, Int) -> String,
+    afterProvider: @escaping (String, Int) -> String
+  ) {
+    let chars = Array(text)
+    self.characters = chars
+    self.cursor = cursor ?? chars.count
+    self.beforeProvider = beforeProvider
+    self.afterProvider = afterProvider
+  }
+
+  var document: String { String(characters) }
+  var before: String {
+    if let until = beforeLagUntil, let clock, clock.now < until, let laggedBefore {
+      return laggedBefore
+    }
+    return beforeProvider(document, cursor)
+  }
+  var after: String { afterProvider(document, cursor) }
+  var observerCount: Int { observers.count }
+
+  func adjust(_ offset: Int) {
+    adjustOffsets.append(offset)
+    if ignoreMoves { return }
+    if ignorePositiveMoves, offset > 0 { return }
+    if applyDelay > 0, let clock {
+      clock.schedule(after: applyDelay) { [weak self] in
+        self?.apply(offset)
+        self?.notify()
+      }
+    } else {
+      apply(offset)
+      notify()
+    }
+  }
+
+  private func apply(_ offset: Int) {
+    let oldBefore = beforeProvider(document, cursor)
+    cursor = min(max(cursor + offset, 0), characters.count)
+    if beforeLag > 0, let clock {
+      laggedBefore = oldBefore
+      beforeLagUntil = clock.now + beforeLag
+      clock.schedule(after: beforeLag) { [weak self] in
+        self?.beforeLagUntil = nil
+        self?.notify()
+      }
+    }
+  }
+
+  private func notify() {
+    let handlers = Array(observers.values)
+    handlers.forEach { $0() }
+  }
+
+  func observe(_ handler: @escaping () -> Void) -> () -> Void {
+    nextObserverID += 1
+    let id = nextObserverID
+    observers[id] = handler
+    return { [weak self] in self?.observers.removeValue(forKey: id) }
+  }
+}
+
 final class AIPolishTest: XCTestCase {
   private func makeDefaults() -> UserDefaults {
     let suite = "AIPolishTest-\(UUID().uuidString)"
@@ -105,7 +228,7 @@ final class AIPolishTest: XCTestCase {
 
     // 非 https 地址拒绝构造
     XCTAssertThrowsError(try AIPolishProtocol.makeRequest(url: URL(string: "http://example.workers.dev")!, text: "x")) {
-      XCTAssertEqual($0 as? AIPolishError, .notConfigured)
+      XCTAssertEqual($0 as? AIPolishError, .invalidAddress)
     }
   }
 
@@ -123,7 +246,43 @@ final class AIPolishTest: XCTestCase {
       XCTAssertEqual($0 as? AIPolishError, .invalidResponse)
     }
     XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"result\":\"x\"}".utf8), statusCode: 500)) {
-      XCTAssertEqual($0 as? AIPolishError, .server(500))
+      XCTAssertEqual($0 as? AIPolishError, .serviceBusy)
+      XCTAssertTrue(($0 as? AIPolishError)?.errorDescription?.contains("服务繁忙") == true)
+    }
+
+    // 3.2.46: 服务端错误映射成人话，不再只显示「服务返回 HTTP xxx」
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"error\":\"auth_failed\"}".utf8), statusCode: 401)) {
+      XCTAssertEqual($0 as? AIPolishError, .unauthorized)
+      XCTAssertTrue(($0 as? AIPolishError)?.errorDescription?.contains("鉴权失败") == true)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"error\":\"rate_limited\"}".utf8), statusCode: 429)) {
+      XCTAssertEqual($0 as? AIPolishError, .quotaExceeded)
+      XCTAssertTrue(($0 as? AIPolishError)?.errorDescription?.contains("额度") == true)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"error\":\"empty_text\"}".utf8), statusCode: 400)) {
+      XCTAssertEqual($0 as? AIPolishError, .badRequest("要润色的文字为空"))
+      XCTAssertTrue(($0 as? AIPolishError)?.errorDescription?.contains("要润色的文字为空") == true)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"error\":\"empty_result\"}".utf8), statusCode: 502)) {
+      XCTAssertEqual($0 as? AIPolishError, .emptyResult)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{\"error\":\"model_error\"}".utf8), statusCode: 502)) {
+      XCTAssertEqual($0 as? AIPolishError, .serviceBusy)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{}".utf8), statusCode: 503)) {
+      XCTAssertEqual($0 as? AIPolishError, .serviceBusy)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{}".utf8), statusCode: 504)) {
+      XCTAssertEqual($0 as? AIPolishError, .timeout)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{}".utf8), statusCode: 404)) {
+      XCTAssertEqual($0 as? AIPolishError, .server(404))
+      XCTAssertTrue(($0 as? AIPolishError)?.errorDescription?.contains("地址不存在") == true)
+    }
+    XCTAssertThrowsError(try AIPolishProtocol.parseResponse(data: Data("{}".utf8), statusCode: 418)) {
+      XCTAssertEqual($0 as? AIPolishError, .server(418))
+      let desc = ($0 as? AIPolishError)?.errorDescription ?? ""
+      XCTAssertTrue(desc.contains("异常状态") && desc.contains("418"), "未知状态码也要有可读说明，实际：\(desc)")
     }
   }
 
@@ -131,11 +290,27 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(AIPolishProtocol.mapError(URLError(.timedOut)), .timeout)
     XCTAssertEqual(AIPolishProtocol.mapError(URLError(.cancelled)), .cancelled)
     XCTAssertEqual(AIPolishProtocol.mapError(AIPolishError.emptyResult), .emptyResult)
-    if case .network = AIPolishProtocol.mapError(URLError(.notConnectedToInternet)) {
-      // expected
+    if case .network(let message) = AIPolishProtocol.mapError(URLError(.notConnectedToInternet)) {
+      XCTAssertTrue(message.contains("没有网络"), "网络不通要给人话说明，实际：\(message)")
     } else {
       XCTFail("URLError.notConnectedToInternet should map to .network")
     }
+    if case .network(let message) = AIPolishProtocol.mapError(URLError(.cannotFindHost)) {
+      XCTAssertTrue(message.contains("找不到服务器"), "实际：\(message)")
+    } else {
+      XCTFail("URLError.cannotFindHost should map to .network")
+    }
+    XCTAssertTrue(AIPolishError.notConfigured.errorDescription?.contains("未填写") == true)
+    XCTAssertTrue(AIPolishError.invalidAddress.errorDescription?.contains("不合法") == true)
+    XCTAssertTrue(AIPolishError.timeout.errorDescription?.contains("超时") == true)
+    XCTAssertTrue(AIPolishError.quotaExceeded.errorDescription?.contains("额度") == true)
+    XCTAssertTrue(AIPolishError.serviceBusy.errorDescription?.contains("服务繁忙") == true)
+    XCTAssertTrue(AIPolishError.unauthorized.errorDescription?.contains("鉴权") == true)
+    // 未知错误也要有可读说明
+    let unknown = AIPolishProtocol.mapError(NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"]))
+    let desc = unknown.errorDescription ?? ""
+    XCTAssertFalse(desc.isEmpty)
+    XCTAssertTrue(desc.contains("网络") || desc.contains("失败"), "未知错误说明：\(desc)")
   }
 
   // MARK: - 状态机
@@ -160,7 +335,18 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(machine.retry(), "原文")
     XCTAssertEqual(machine.phase, .requesting(original: "原文", target: .full))
 
-    XCTAssertTrue(machine.fail())
+    // 3.2.46: 失败态保留具体原因，等用户点取消才回 idle
+    XCTAssertTrue(machine.fail(reason: "服务繁忙，请稍后再试"))
+    XCTAssertEqual(machine.phase, .failed(reason: "服务繁忙，请稍后再试"))
+    XCTAssertTrue(machine.isShowingFailure)
+    XCTAssertEqual(machine.failureReason, "服务繁忙，请稍后再试")
+    XCTAssertTrue(machine.cancel())
+    XCTAssertEqual(machine.phase, .idle)
+    XCTAssertFalse(machine.isShowingFailure)
+
+    XCTAssertTrue(machine.presentFailure(reason: "选区超过 2000 字"))
+    XCTAssertEqual(machine.phase, .failed(reason: "选区超过 2000 字"))
+    XCTAssertTrue(machine.cancel())
     XCTAssertEqual(machine.phase, .idle)
 
     XCTAssertTrue(machine.beginRequest(original: "原文"))
@@ -247,18 +433,24 @@ final class AIPolishTest: XCTestCase {
     store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
     XCTAssertTrue(store.isEnabled)
 
-    let exp = expectation(description: "failure returns to idle")
+    let exp = expectation(description: "failure enters failed phase")
     var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
-      if phase == .idle { exp.fulfill() }
+      if case .failed = phase { exp.fulfill() }
     }
     XCTAssertTrue(store.request(original: original, url: url))
     wait(for: [exp], timeout: 2)
     token?.cancel()
 
+    XCTAssertTrue(store.phase == .failed(reason: "请求超时，请检查网络后重试"))
+    XCTAssertTrue(store.isShowingPanel, "失败态保留面板显示具体原因")
+    XCTAssertFalse(store.isEnabled, "失败面板占据时 AI 键不可用")
+    XCTAssertEqual(store.failureReason, "请求超时，请检查网络后重试")
+    XCTAssertNil(store.notice, "失败原因在面板里，不再叠 toast")
+
+    store.cancel()
     XCTAssertEqual(store.phase, .idle)
-    XCTAssertTrue(store.isEnabled, "超时失败后恢复可用")
-    let notice = store.notice ?? ""
-    XCTAssertTrue(notice.contains("超时"), "应有可见超时提示，实际：\(notice)")
+    XCTAssertFalse(store.isShowingPanel)
+    XCTAssertTrue(store.isEnabled, "取消失败面板后恢复可用")
   }
 
   func testStoreCancelResetsAndIgnoresLateResponse() {
@@ -375,6 +567,351 @@ final class AIPolishTest: XCTestCase {
       machine.replacement(currentBeforeInput: original),
       AIPolishReplacement(original: original, polished: "润色结果。"))
     XCTAssertEqual(machine.replacement(currentBeforeInput: original)?.original.count, original.count)
+  }
+
+
+  // MARK: - 3.2.46 向左分段取文驱动器（异步等待 / 句界恢复 / 回移兜底）
+
+  private func makeCaptureDriver(
+    host: FakeAIPolishHost,
+    clock: FakeAIPolishClock,
+    options: AIPolishBackwardCaptureDriver.Options = .init()
+  ) -> AIPolishBackwardCaptureDriver {
+    let environment = AIPolishBackwardCaptureDriver.Environment(
+      readBefore: { host.before },
+      readAfter: { host.after },
+      adjust: { host.adjust($0) },
+      observeSelectionChange: { host.observe($0) },
+      scheduleAfter: { clock.schedule(after: $0, block: $1) },
+      now: { clock.now }
+    )
+    return AIPolishBackwardCaptureDriver(environment: environment, options: options)
+  }
+
+  private func driveToCompletion(
+    driver: AIPolishBackwardCaptureDriver,
+    clock: FakeAIPolishClock,
+    maxTime: TimeInterval = 10
+  ) -> AIPolishBackwardCaptureDriver.Result? {
+    var result: AIPolishBackwardCaptureDriver.Result?
+    driver.start { result = $0 }
+    var elapsed: TimeInterval = 0
+    while result == nil, elapsed < maxTime {
+      clock.advance(by: 0.01)
+      elapsed += 0.01
+    }
+    return result
+  }
+
+  /// 模拟宿主只给光标前最后一句（含句号）。
+  private func sentenceInclusiveBefore(_ document: String, _ cursor: Int) -> String {
+    let prefix = Array(document.prefix(cursor))
+    guard !prefix.isEmpty else { return "" }
+    if prefix.last == "。" {
+      var index = prefix.count - 2
+      while index >= 0 {
+        if prefix[index] == "。" { return String(prefix[(index + 1)...]) }
+        index -= 1
+      }
+      return String(prefix)
+    }
+    var index = prefix.count - 1
+    while index >= 0 {
+      if prefix[index] == "。" { return String(prefix[(index + 1)...]) }
+      index -= 1
+    }
+    return String(prefix)
+  }
+
+  /// 模拟宿主在句界（上一句刚结束且后面还有内容）把前文截断成空串；文档末尾仍给最后一句。
+  private func sentenceBoundaryEmptyBefore(_ document: String, _ cursor: Int) -> String {
+    let chars = Array(document)
+    let prefix = Array(chars.prefix(cursor))
+    guard !prefix.isEmpty else { return "" }
+    if prefix.last == "。", cursor < chars.count { return "" }
+    return sentenceInclusiveBefore(document, cursor)
+  }
+
+  /// 模拟宿主只给光标后到下一个句号（含）的文本。
+  private func sentenceAfter(_ document: String, _ cursor: Int) -> String {
+    let chars = Array(document)
+    guard cursor < chars.count else { return "" }
+    var result = ""
+    var index = cursor
+    while index < chars.count {
+      result.append(chars[index])
+      if chars[index] == "。" { break }
+      index += 1
+    }
+    return result
+  }
+
+  func testBackwardCaptureDriverWaitsForAsyncHostUpdateAndCapturesAllSentences() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    host.clock = clock
+    host.applyDelay = 0.05
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.3,
+      restoreTimeout: 0.3,
+      totalTimeout: 5.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "异步刷新后应拼接出整段多句，不再只剩最后一句")
+    XCTAssertEqual(result?.restoreOffset, text.count)
+    XCTAssertEqual(result?.cursorRestored, true)
+    XCTAssertEqual(host.cursor, text.count, "光标必须回到原位")
+    XCTAssertEqual(host.before, "第三句。")
+    XCTAssertEqual(host.after, "")
+    XCTAssertEqual(host.adjustOffsets.last, text.count, "最后一步必须是把光标移回原位")
+    XCTAssertEqual(host.observerCount, 0, "结束后必须退订选区回调")
+  }
+
+  func testBackwardCaptureDriverRecoversSentenceBoundaryEmptyBefore() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceBoundaryEmptyBefore,
+      afterProvider: sentenceAfter)
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.1,
+      totalTimeout: 5.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "句界返回空串时应向左探 1 格并从 after 补回句号")
+    XCTAssertEqual(result?.cursorRestored, true)
+    XCTAssertEqual(host.cursor, text.count)
+    XCTAssertEqual(host.before, "第三句。")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverStopsWhenHostIgnoresMoveAndDoesNotRestore() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    host.ignoreMoves = true
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.1,
+      totalTimeout: 2.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, "第三句。", "宿主不响应移动时只保留初始前文")
+    XCTAssertEqual(result?.restoreOffset, 0, "未生效的移动不得计入回移量")
+    XCTAssertEqual(result?.cursorRestored, true)
+    XCTAssertEqual(result?.captureIncomplete, true, "宿主不响应时必须标记取文不完整，不能静默只润最后一句")
+    XCTAssertEqual(host.adjustOffsets, [-4], "不响应时不得再发回移指令")
+    XCTAssertEqual(host.cursor, text.count)
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverHonorsMaxLengthAndRestoresCursor() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    let options = AIPolishBackwardCaptureDriver.Options(
+      maxLength: 6,
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.1,
+      totalTimeout: 2.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, "句。第三句。")
+    XCTAssertEqual(result?.restoreOffset, 4, "回移量按实际移动记录，不按截断后的长度")
+    XCTAssertEqual(result?.cursorRestored, true)
+    XCTAssertEqual(host.cursor, text.count)
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverReportsRestoreFailure() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    host.ignorePositiveMoves = true
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 0.1,
+      totalTimeout: 2.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text)
+    XCTAssertEqual(result?.cursorRestored, false, "回移超时未回到原位时必须明确报告失败")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureStateBridgingGap() {
+    var state = AIPolishBackwardCaptureState(initialBefore: "第三句。")
+    state.recordAppliedMove(offset: 4)
+    XCTAssertTrue(state.acceptEarlierContext("第二句", bridgingGap: "。"))
+    XCTAssertEqual(state.captured, "第二句。第三句。")
+    XCTAssertEqual(state.chunk, "第二句")
+    XCTAssertEqual(state.nextBackwardOffset, 3)
+    XCTAssertFalse(state.acceptEarlierContext("", bridgingGap: "。"))
+    XCTAssertEqual(state.captured, "第二句。第三句。")
+  }
+
+  func testStorePanelStateCoversRequestingAndResult() throws {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let url = try XCTUnwrap(AIPolishConfig.workersURL(from: defaults))
+    let stub = StubAIPolishTransport()
+    stub.results = [.success((Data("{\"result\":\"润色结果\"}".utf8), httpResponse(status: 200)))]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let original = "这是一段需要润色的文字"
+    store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
+    XCTAssertFalse(store.isShowingPanel)
+
+    store.beginPreparing()
+    XCTAssertTrue(store.isShowingPanel, "点 AI 后取文准备阶段也要盖住按键区")
+    store.endPreparing()
+    XCTAssertFalse(store.isShowingPanel)
+
+    let exp = expectation(description: "result")
+    var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
+      if case .result = phase { exp.fulfill() }
+    }
+    XCTAssertTrue(store.request(original: original, url: url))
+    XCTAssertTrue(store.isRequesting)
+    XCTAssertTrue(store.isShowingPanel, "请求中态也要盖住按键区，显示居中的润色中标签")
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+    XCTAssertFalse(store.isRequesting)
+    XCTAssertTrue(store.isShowingPanel)
+    store.cancel()
+    XCTAssertFalse(store.isShowingPanel)
+  }
+
+  // MARK: - 3.2.46 追加：异步 before 晚到 / 取消回移 / 失败态与取消
+
+  func testBackwardCaptureDriverWaitsForBeforeEvenIfAfterUpdatesFirst() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    host.clock = clock
+    host.applyDelay = 0.02
+    host.beforeLag = 0.05
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.01,
+      stepTimeout: 0.3,
+      restoreTimeout: 0.3,
+      totalTimeout: 5.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "after 先变、before 后变时也必须等到 before 刷新再读下一段")
+    XCTAssertEqual(result?.captureIncomplete, false)
+    XCTAssertEqual(result?.cursorRestored, true)
+    XCTAssertEqual(host.cursor, text.count)
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverCancelRestoresCursor() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    host.clock = clock
+    host.applyDelay = 0.05
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.3,
+      restoreTimeout: 0.3,
+      totalTimeout: 5.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    var result: AIPolishBackwardCaptureDriver.Result?
+    driver.start { result = $0 }
+    clock.advance(by: 0.06)
+    XCTAssertEqual(host.cursor, 8, "第一段已向左移动")
+    driver.cancel()
+    clock.advance(by: 0.2)
+    XCTAssertNil(result, "取消后不再回调 completion")
+    XCTAssertEqual(host.cursor, text.count, "取消时必须把光标移回原位")
+    XCTAssertEqual(host.observerCount, 0, "取消后必须退订选区回调")
+  }
+
+  func testBackwardCaptureStateGapBeforeChunk() {
+    let state = AIPolishBackwardCaptureState(initialBefore: "第二句。")
+    XCTAssertEqual(state.gapBeforeChunk(in: "。第二句。"), "。")
+    XCTAssertEqual(state.gapBeforeChunk(in: "第二句。"), "")
+    XCTAssertEqual(state.gapBeforeChunk(in: "无关文本"), "")
+  }
+
+  func testStoreServerFailureShowsHumanReasonAndCancel() throws {
+    let defaults = makeDefaults()
+    AIPolishConfig.setWorkersURLString("https://example.workers.dev", defaults: defaults)
+    let url = try XCTUnwrap(AIPolishConfig.workersURL(from: defaults))
+    let stub = StubAIPolishTransport()
+    stub.results = [.success((
+      Data("{\"error\":\"rate_limited\"}".utf8),
+      httpResponse(status: 429)))]
+    let store = AIPolishStore(transport: stub, defaults: defaults)
+    let original = "这是一段需要润色的文字"
+    store.refreshAvailability(hasFullAccess: true, before: original, after: nil)
+    XCTAssertTrue(store.isEnabled)
+
+    let exp = expectation(description: "failed phase")
+    var token: AnyCancellable? = store.$phase.dropFirst().sink { phase in
+      if case .failed = phase { exp.fulfill() }
+    }
+    XCTAssertTrue(store.request(original: original, url: url))
+    wait(for: [exp], timeout: 2)
+    token?.cancel()
+
+    let reason = store.failureReason ?? ""
+    XCTAssertTrue(reason.contains("额度") || reason.contains("频繁"), "应显示额度/频率人话，实际：\(reason)")
+    XCTAssertFalse(reason.contains("HTTP 429") && !reason.contains("额度"), "不能只显示 HTTP 状态码")
+    XCTAssertTrue(store.isShowingPanel)
+    XCTAssertNil(store.notice)
+
+    store.cancel()
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertFalse(store.isShowingPanel)
+    XCTAssertNil(store.failureReason)
+    XCTAssertTrue(store.isEnabled)
+  }
+
+  func testStorePreflightFailurePanelAndCancel() {
+    let store = AIPolishStore(transport: StubAIPolishTransport(), defaults: makeDefaults())
+    store.showFailure(reason: "选区超过 2000 字，无法润色，请缩短选区后重试")
+    XCTAssertTrue(store.isShowingPanel, "本地预检失败也走同一失败面板")
+    XCTAssertFalse(store.isEnabled)
+    XCTAssertEqual(store.failureReason, "选区超过 2000 字，无法润色，请缩短选区后重试")
+    XCTAssertNil(store.notice)
+
+    store.cancel()
+    XCTAssertFalse(store.isShowingPanel)
+    XCTAssertEqual(store.phase, .idle)
+    XCTAssertNil(store.failureReason)
   }
 
   // MARK: - 3.2.45 选区优先

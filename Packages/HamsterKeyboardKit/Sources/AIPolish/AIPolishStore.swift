@@ -21,6 +21,9 @@ public final class AIPolishStore: ObservableObject {
   @Published public private(set) var isEnabled: Bool = false
   /// 可见提示（正在润色 / 失败原因 / 放弃替换原因），nil 表示无提示。
   @Published public var notice: String?
+  /// 3.2.46: 点 AI 后到真正发出请求前（向左扩展取文/等宿主刷新前文）也为 true，
+  /// 让界面立刻盖住按键区显示居中的「正在润色…」。
+  @Published public private(set) var isPreparingRequest: Bool = false
 
   private var machine = AIPolishStateMachine()
   private let transport: AIPolishTransport
@@ -46,6 +49,27 @@ public final class AIPolishStore: ObservableObject {
   }
 
   public var isShowingResult: Bool { machine.isShowingResult }
+
+  /// 3.2.46: 是否处于请求中态（居中显示「正在润色…」）。
+  public var isRequesting: Bool { machine.isRequesting }
+
+  /// 3.2.46: 请求中（含取文准备阶段）、结果态、失败态都盖住整个按键区。
+  /// 请求中只显示居中的润色中标签；失败态显示具体原因 + 取消按钮。
+  public var isShowingPanel: Bool {
+    machine.isRequesting || machine.isShowingResult || machine.isShowingFailure || isPreparingRequest
+  }
+
+  /// 3.2.46: 失败态的具体原因文案（非失败态为 nil）。
+  public var failureReason: String? { machine.failureReason }
+
+  /// 3.2.46: 开始/结束扩展取文准备阶段（界面盖住按键区显示润色中）。
+  public func beginPreparing() {
+    if !isPreparingRequest { isPreparingRequest = true }
+  }
+
+  public func endPreparing() {
+    if isPreparingRequest { isPreparingRequest = false }
+  }
 
   /// 3.2.45: 当前结果态对应的润色对象（selection / full），非结果态为 nil。
   public var resultTarget: AIPolishTarget? { machine.resultTarget }
@@ -160,17 +184,37 @@ public final class AIPolishStore: ObservableObject {
   }
 
   private func handleFailure(_ error: AIPolishError) {
-    guard machine.fail() else {
+    if error == .cancelled {
+      requestSerial += 1
+      requestTask = nil
+      endPreparing()
+      _ = machine.cancel()
+      noticeSerial += 1
+      notice = nil
       publishPhase()
       return
     }
-    publishPhase()
-    if error == .cancelled {
-      noticeSerial += 1
-      notice = nil
+    let reason = error.errorDescription ?? "未知错误，请稍后重试"
+    guard machine.fail(reason: reason) else {
+      publishPhase()
       return
     }
-    showNotice("润色失败：\(error.errorDescription ?? "未知错误")")
+    noticeSerial += 1
+    notice = nil
+    publishPhase()
+  }
+
+  /// 3.2.46: 本地预检失败（地址未填/不合法、选区超限、光标恢复失败等）也走
+  /// 同一个「失败原因 + 取消」面板，不静默、不只弹一条会消失的 toast。
+  public func showFailure(reason: String) {
+    requestSerial += 1
+    requestTask?.cancel()
+    requestTask = nil
+    endPreparing()
+    _ = machine.presentFailure(reason: reason.isEmpty ? "润色失败，请稍后再试" : reason)
+    noticeSerial += 1
+    notice = nil
+    publishPhase()
   }
 
   // MARK: - 结果操作
@@ -200,6 +244,7 @@ public final class AIPolishStore: ObservableObject {
     requestSerial += 1
     requestTask?.cancel()
     requestTask = nil
+    endPreparing()
     _ = machine.cancel()
     noticeSerial += 1
     notice = nil

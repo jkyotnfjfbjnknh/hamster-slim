@@ -93,6 +93,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     super.viewWillDisappear(animated)
     // 3.2.44: 让进行中的扩展取文完成光标回移，但不再触发后续请求。
     aiPolishCaptureSerial += 1
+    // 3.2.46: 停止等待并让驱动器立即把光标移回原位。
+    aiPolishCaptureDriver?.cancel()
+    aiPolishCaptureDriver = nil
+    aiPolishCaptureInFlight = false
     // 3.2.43: 键盘收起时取消在途 AI 请求并复位结果态，避免残留。
     keyboardContext.aiPolishStore.cancel()
     // 3.2.39: 键盘消失时记住当前布局，下次弹出恢复（豆包分支不碰）。
@@ -672,6 +676,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 当文档中的选择发生变化时，通知输入委托。
   override open func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
+    // 3.2.46: 先唤醒正在等宿主刷新前文的扩展取文驱动器，再决定是否跳过副作用。
+    notifyAIPolishCaptureObservers()
     // 3.2.44: AI 扩展取文/替换校验期间的光标移动是内部探测，不触发清联想/重播种等副作用。
     if isAIPolishCapturingContext { return }
     resetAutocomplete()
@@ -706,6 +712,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   ///   * textInput: 采用 UITextInput 协议的文档实例。
   override open func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
+    // 3.2.46: 部分宿主移动光标也会回调 textDidChange，先唤醒取文驱动器；
+    // 探测期间不按中间光标位置刷新联想/预测，避免副作用。
+    notifyAIPolishCaptureObservers()
+    if isAIPolishCapturingContext { return }
 //    performAutocomplete()
 //    performTextContextSync()
 //    tryChangeToPreferredKeyboardTypeAfterTextDidChange()
@@ -779,6 +789,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   private var aiPolishCaptureSerial = 0
   private var aiPolishCaptureInFlight = false
   private var isAIPolishCapturingContext: Bool { aiPolishCaptureInFlight }
+  private var aiPolishCaptureDriver: AIPolishBackwardCaptureDriver?
+  private var aiPolishSelectionObservers: [Int: () -> Void] = [:]
+  private var aiPolishSelectionObserverSerial = 0
 
   /// 文本/选区/按键动作后刷新 AI 键可用状态（下一轮主线程读代理最新文本）。
   /// 3.2.45: 一并读 selectedText，有选区时按选区长度判定启用。
@@ -794,99 +807,59 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     }
   }
 
-  /// 3.2.44: 部分宿主 App 的 documentContextBeforeInput 只返回光标前最后一句/段。
-  /// 这里用 adjustTextPosition 向左按当前可见块的长度分段移动，读取更早的前文，
-  /// 再把光标原路移回。期间用 `isAIPolishCapturingContext` 抑制 selectionDidChange 副作用；
-  /// 宿主不响应移动时立即停止且不累计回移量，避免把光标移错位置。
-  private func captureExtendedContextBeforeCursor(completion: @escaping (String) -> Void) {
+  /// 3.2.46: 唤醒正在等待宿主刷新前文的取文驱动器（selectionDidChange / textDidChange 都调）。
+  private func notifyAIPolishCaptureObservers() {
+    guard !aiPolishSelectionObservers.isEmpty else { return }
+    let handlers = Array(aiPolishSelectionObservers.values)
+    handlers.forEach { $0() }
+  }
+
+  /// 3.2.46: 部分宿主 App 的 documentContextBeforeInput 只返回光标前最后一句/段。
+  /// 用 AIPolishBackwardCaptureDriver 向左分段移动光标，等宿主真正刷新前文后再读下一段，
+  /// 再把光标原路移回；步进/超时/回移的细节与单测都在 AIPolishLogic.swift 里。
+  private func captureExtendedContextBeforeCursor(
+    completion: @escaping (AIPolishBackwardCaptureDriver.Result) -> Void
+  ) {
     guard !aiPolishCaptureInFlight else { return }
-    let proxy = textDocumentProxy
-    let initialBefore = proxy.documentContextBeforeInput ?? ""
-    let initialAfter = proxy.documentContextAfterInput ?? ""
-    var state = AIPolishBackwardCaptureState(initialBefore: initialBefore)
-    guard state.nextBackwardOffset != nil else {
-      completion(state.captured)
+    let before = textDocumentProxy.documentContextBeforeInput ?? ""
+    guard !before.isEmpty else {
+      completion(AIPolishBackwardCaptureDriver.Result(captured: "", restoreOffset: 0, cursorRestored: true))
       return
     }
 
     aiPolishCaptureSerial += 1
     let serial = aiPolishCaptureSerial
     aiPolishCaptureInFlight = true
-    let maxSteps = AIPolishLogic.maximumBackwardCaptureSteps
-    let pollInterval: TimeInterval = 0.02
-    let maxPolls = 4
-    var previousAfter = initialAfter
-    var steps = 0
 
-    func finish() {
-      let restoreOffset = state.restoreOffset
-      if restoreOffset > 0 {
-        proxy.adjustTextPosition(byCharacterOffset: restoreOffset)
-      }
-      var restorePolls = 0
-      func waitForRestore() {
-        let restored = (proxy.documentContextBeforeInput ?? "") == initialBefore
-        if !restored && restorePolls < maxPolls {
-          restorePolls += 1
-          DispatchQueue.main.asyncAfter(deadline: .now() + pollInterval) { waitForRestore() }
-          return
+    let environment = AIPolishBackwardCaptureDriver.Environment(
+      readBefore: { [weak self] in self?.textDocumentProxy.documentContextBeforeInput },
+      readAfter: { [weak self] in self?.textDocumentProxy.documentContextAfterInput },
+      adjust: { [weak self] offset in
+        self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+      },
+      observeSelectionChange: { [weak self] handler in
+        guard let self else { return {} }
+        self.aiPolishSelectionObserverSerial += 1
+        let token = self.aiPolishSelectionObserverSerial
+        self.aiPolishSelectionObservers[token] = handler
+        return { [weak self] in
+          self?.aiPolishSelectionObservers.removeValue(forKey: token)
         }
-        DispatchQueue.main.async {
-          let isCurrent = serial == self.aiPolishCaptureSerial
-          if self.aiPolishCaptureInFlight { self.aiPolishCaptureInFlight = false }
-          if isCurrent { completion(state.captured) }
-        }
-      }
-      waitForRestore()
+      },
+      scheduleAfter: { delay, block in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
+      },
+      now: { ProcessInfo.processInfo.systemUptime }
+    )
+    let driver = AIPolishBackwardCaptureDriver(environment: environment)
+    aiPolishCaptureDriver = driver
+    driver.start { [weak self] result in
+      guard let self else { return }
+      if self.aiPolishCaptureDriver === driver { self.aiPolishCaptureDriver = nil }
+      if self.aiPolishCaptureInFlight { self.aiPolishCaptureInFlight = false }
+      guard serial == self.aiPolishCaptureSerial else { return }
+      completion(result)
     }
-
-    func step() {
-      guard serial == self.aiPolishCaptureSerial else {
-        finish()
-        return
-      }
-      guard steps < maxSteps, let offset = state.nextBackwardOffset else {
-        finish()
-        return
-      }
-      let previousBefore = state.chunk
-      let previousAfterSnapshot = previousAfter
-      proxy.adjustTextPosition(byCharacterOffset: -offset)
-      steps += 1
-      var polls = 0
-      func check() {
-        guard serial == self.aiPolishCaptureSerial else {
-          finish()
-          return
-        }
-        let newBefore = proxy.documentContextBeforeInput ?? ""
-        let newAfter = proxy.documentContextAfterInput ?? ""
-        let changed = newBefore != previousBefore || newAfter != previousAfterSnapshot
-        if !changed && polls < maxPolls {
-          polls += 1
-          DispatchQueue.main.asyncAfter(deadline: .now() + pollInterval) { check() }
-          return
-        }
-        guard changed else {
-          // 宿主没有响应这次光标移动，不把这次 offset 算进回移量。
-          finish()
-          return
-        }
-        state.recordAppliedMove(offset: offset)
-        guard !newBefore.isEmpty else {
-          finish()
-          return
-        }
-        previousAfter = newAfter
-        guard state.acceptEarlierContext(newBefore) else {
-          finish()
-          return
-        }
-        step()
-      }
-      check()
-    }
-    step()
   }
 
   /// 点击 AI 键：有选区优先润色选区（直读 selectedText，绝不向左扩展取文），
@@ -905,19 +878,31 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     let before = textDocumentProxy.documentContextBeforeInput ?? ""
     let after = textDocumentProxy.documentContextAfterInput ?? ""
     store.refreshAvailability(hasFullAccess: hasFullAccess, before: before, after: after, selectedText: nil)
-    guard store.isEnabled else { return }
     guard let url = AIPolishConfig.workersURL() else {
-      store.showNotice("请先在主 App 设置 AI 润色地址")
+      store.showFailure(reason: aiPolishAddressFailureReason())
       return
     }
+    guard store.isEnabled else { return }
     guard !before.isEmpty else {
-      store.showNotice("光标前没有可润色的文字")
+      store.showFailure(reason: "光标前没有可润色的文字，请把光标移到要润色的文字后面")
       return
     }
     let token = AIPolishConfig.token()
-    captureExtendedContextBeforeCursor { [weak self] captured in
+    // 3.2.46: 点 AI 后立刻盖住按键区显示居中「正在润色…」，取文完成再发请求。
+    store.beginPreparing()
+    captureExtendedContextBeforeCursor { [weak self] result in
       guard let self else { return }
+      store.endPreparing()
       guard case .idle = store.phase else { return }
+      guard result.cursorRestored else {
+        store.showFailure(reason: "光标位置恢复失败，已取消润色，请重试")
+        return
+      }
+      guard !result.captureIncomplete else {
+        store.showFailure(reason: "读取完整前文失败（输入法未响应或超时），请重试")
+        return
+      }
+      let captured = result.captured
       let currentAfter = self.textDocumentProxy.documentContextAfterInput ?? ""
       store.refreshAvailability(
         hasFullAccess: self.hasFullAccess,
@@ -926,11 +911,20 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         selectedText: nil)
       guard store.isEnabled else { return }
       guard !captured.isEmpty else {
-        store.showNotice("光标前没有可润色的文字")
+        store.showFailure(reason: "光标前没有可润色的文字，请把光标移到要润色的文字后面")
         return
       }
       store.request(original: captured, url: url, token: token, target: .full)
     }
+  }
+
+  /// 3.2.46: 地址未填与地址不合法给不同的人话原因。
+  private func aiPolishAddressFailureReason() -> String {
+    let raw = AIPolishConfig.workersURLString()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if raw.isEmpty {
+      return AIPolishError.notConfigured.errorDescription ?? "未填写 AI 润色地址"
+    }
+    return AIPolishError.invalidAddress.errorDescription ?? "AI 润色地址不合法"
   }
 
   /// 3.2.45: 选区模式请求：原文就是 selectedText 本身，不移动光标、不读前后文。
@@ -941,13 +935,14 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       before: nil,
       after: nil,
       selectedText: selection)
-    guard store.isEnabled else { return }
     guard let url = AIPolishConfig.workersURL() else {
-      store.showNotice("请先在主 App 设置 AI 润色地址")
+      store.showFailure(reason: aiPolishAddressFailureReason())
       return
     }
+    guard store.isEnabled else { return }
     guard AIPolishLogic.isSelectionWithinLimit(selection) else {
-      store.showNotice("选区超过 \(AIPolishLogic.maximumContextLength) 字，无法润色")
+      store.showFailure(
+        reason: "选区超过 \(AIPolishLogic.maximumContextLength) 字，无法润色，请缩短选区后重试")
       return
     }
     let token = AIPolishConfig.token()
@@ -964,9 +959,23 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       applyAIPolishSelectionReplacement(store: store)
       return
     }
-    captureExtendedContextBeforeCursor { [weak self] current in
+    captureExtendedContextBeforeCursor { [weak self] result in
       guard let self else { return }
-      if let replacement = store.replacement(currentBeforeInput: current) {
+      guard result.cursorRestored else {
+        if store.isShowingResult {
+          store.abandonReplacement(notice: "光标位置恢复失败，已放弃替换")
+          self.refreshAIPolishStateSoon()
+        }
+        return
+      }
+      guard !result.captureIncomplete else {
+        if store.isShowingResult {
+          store.abandonReplacement(notice: "读取完整前文失败，已放弃替换，请重试")
+          self.refreshAIPolishStateSoon()
+        }
+        return
+      }
+      if let replacement = store.replacement(currentBeforeInput: result.captured) {
         self.textDocumentProxy.deleteBackward(times: replacement.original.count)
         self.textDocumentProxy.insertText(replacement.polished)
         store.finishReplacement()
@@ -999,8 +1008,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     keyboardContext.aiPolishStore.retry()
   }
 
-  /// 结果态「取消」：不替换，恢复按键区。
+  /// 结果态/润色中/失败态「取消」：中止取文与在途请求，恢复按键区，不残留面板。
   func cancelAIPolish() {
+    aiPolishCaptureSerial += 1
+    aiPolishCaptureDriver?.cancel()
+    aiPolishCaptureDriver = nil
+    aiPolishCaptureInFlight = false
     keyboardContext.aiPolishStore.cancel()
     refreshAIPolishStateSoon()
   }
