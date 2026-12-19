@@ -2,7 +2,7 @@
 //  AIPolishDebugLogTest.swift
 //  HamsterKitTests
 //
-//  AI 润色临时日志版（3.2.49/b59）格式化纯逻辑单测：只验证日志文本拼装与
+//  AI 润色临时日志版（3.2.50/b60）格式化纯逻辑单测：只验证日志文本拼装与
 //  硬伤诊断标记，不改取文/替换行为。坐实宿主行为后下一版随日志一起移除。
 //
 
@@ -13,7 +13,7 @@ import XCTest
 
 final class AIPolishDebugLogTest: XCTestCase {
   func testHeaderAndTextFieldsQuoteLengthAndFullText() {
-    XCTAssertTrue(AIPolishDebugLog.header().contains("3.2.49/b59"))
+    XCTAssertTrue(AIPolishDebugLog.header().contains("3.2.50/b60"))
     XCTAssertTrue(AIPolishDebugLog.header().contains("临时日志版"))
 
     XCTAssertEqual(AIPolishDebugLog.quote(nil), "<nil>")
@@ -251,24 +251,28 @@ final class AIPolishDebugLogTest: XCTestCase {
       capturedText: "第三句。",
       isComplete: true,
       isTruncated: false,
+      reachedStart: true,
       totalMoved: 4,
       steps: 1,
       failure: nil,
       initialBeforeEmpty: false)
     XCTAssertTrue(finish.contains("[capture-finish] captured(len=4)=\"第三句。\""))
-    XCTAssertTrue(finish.contains("isComplete=true isTruncated=false"))
+    XCTAssertTrue(finish.contains("isComplete=true isTruncated=false reachedStart=true"))
     XCTAssertTrue(finish.contains("initialBeforeEmpty=false"))
     XCTAssertTrue(finish.contains("totalMoved=4 steps=1 failure=none"))
+    XCTAssertTrue(finish.contains("moved=4 capturedLen=4"))
 
     let failed = AIPolishDebugLog.captureFinish(
       capturedText: "第三句。",
       isComplete: false,
       isTruncated: true,
+      reachedStart: false,
       totalMoved: 3,
       steps: 3,
       failure: "incomplete",
       initialBeforeEmpty: true)
     XCTAssertTrue(failed.contains("initialBeforeEmpty=true"))
+    XCTAssertTrue(failed.contains("reachedStart=false"))
     XCTAssertTrue(failed.contains("failure=incomplete"))
   }
 

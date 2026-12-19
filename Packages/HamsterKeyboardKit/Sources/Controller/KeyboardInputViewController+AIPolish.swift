@@ -30,7 +30,7 @@ final class AIPolishCoordinator {
   var selectionChangeVersion = 0
   /// 请求代号：取消/重试/键盘消失后，旧任务晚到的回调不得覆盖新状态。
   var requestID = 0
-  /// 3.2.49/b59 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
+  /// 3.2.50/b60 临时日志版：仅本次会话内存持有，不落盘、不外传；坐实后下一版移除。
   /// 日志数组由 AIPolishDebugLog.cappedLines 限长（保留头+最新行）。
   var debugLogLines: [String] = []
 
@@ -345,33 +345,29 @@ extension KeyboardInputViewController {
           stoppedByCharacterLimit: state.stoppedByCharacterLimit,
           stoppedByStuck: state.stoppedByStuck,
           stoppedByInconsistent: state.stoppedByInconsistent,
-          reachedStart: outcomeName == "reachedStart"),
+          reachedStart: state.reachedStart),
         extra: state.totalMoved - oldCapturedCount,
         displacementRule: displacementRule))
       switch outcome {
       case .advanced, .reachedStart:
         break
-      case .noMovement:
+      case .noMovement, .inconsistent:
         failure = AIPolishTextCaptureError.captureIncomplete
-      case .inconsistent:
-        failure = AIPolishTextCaptureError.inconsistent
       }
       if failure != nil { break }
     }
 
-    if failure == nil {
-      if state.stoppedByStepLimit || state.stoppedByCharacterLimit
-        || state.stoppedByStuck || state.stoppedByInconsistent
-        || !state.isComplete
-        || state.capturedText.count > AIPolishCaptureState.maxCharacters {
-        failure = AIPolishTextCaptureError.captureIncomplete
-      }
+    // 3.2.50/b60：完整性只看 reachedStart + 逐句拼接一致（state.isComplete），
+    // 不再拿 moved/capturedLen 数字是否相等做条件；真取不全才报 captureIncomplete。
+    if failure == nil, !state.isComplete {
+      failure = AIPolishTextCaptureError.captureIncomplete
     }
 
     appendAIPolishDebugLog(AIPolishDebugLog.captureFinish(
       capturedText: state.capturedText,
       isComplete: state.isComplete,
       isTruncated: state.isTruncated,
+      reachedStart: state.reachedStart,
       totalMoved: state.totalMoved,
       steps: state.steps,
       failure: failure.map { String(describing: $0) },
@@ -640,9 +636,16 @@ extension KeyboardInputViewController {
       let newBefore = proxy.documentContextBeforeInput ?? ""
       let newAfter = proxy.documentContextAfterInput ?? ""
       if newBefore == before, newAfter == after { break }
+      // 3.2.50/b60 自查：补救步也只扣实测右移量，不拿请求量充位移。
+      let actual = AIPolishCursorRestoreState.realRightDisplacement(
+        oldBefore: before,
+        oldAfter: after,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requestedRightOffset: offset)
       before = newBefore
       after = newAfter
-      if hint > 0 { hint = max(0, hint - offset) }
+      if hint > 0 { hint = max(0, hint - (actual > 0 ? actual : offset)) }
       if confirmed(before, after) { break }
     }
   }

@@ -2,7 +2,7 @@
 //  AIPolishDebugLog.swift
 //  HamsterKit
 //
-//  AI 润色临时日志版（3.2.49/b59）：只负责把真机取文/恢复/请求/替换过程
+//  AI 润色临时日志版（3.2.50/b60）：只负责把真机取文/恢复/请求/替换过程
 //  格式化成可读文本行，供面板显示与复制发回。纯逻辑、只 import Foundation，
 //  不含任何地址、不落盘、不外传；坐实宿主行为后下一版移除。
 //
@@ -11,7 +11,7 @@ import Foundation
 
 public enum AIPolishDebugLog {
   /// 临时日志版标识（坐实后下一版移除）。
-  public static let temporaryVersion = "3.2.49/b59"
+  public static let temporaryVersion = "3.2.50/b60"
 
   /// 日志头：明确标注临时日志版。
   public static func header() -> String {
@@ -160,13 +160,14 @@ public enum AIPolishDebugLog {
     capturedText: String,
     isComplete: Bool,
     isTruncated: Bool,
+    reachedStart: Bool = false,
     totalMoved: Int,
     steps: Int,
     failure: String?,
     initialBeforeEmpty: Bool = false
   ) -> String {
     "[capture-finish] \(textField("captured", capturedText)) "
-      + "isComplete=\(isComplete) isTruncated=\(isTruncated) "
+      + "isComplete=\(isComplete) isTruncated=\(isTruncated) reachedStart=\(reachedStart) "
       + "initialBeforeEmpty=\(initialBeforeEmpty) "
       + "totalMoved=\(totalMoved) steps=\(steps) failure=\(failure ?? "none") "
       + "moved=\(totalMoved) capturedLen=\(capturedText.count)"

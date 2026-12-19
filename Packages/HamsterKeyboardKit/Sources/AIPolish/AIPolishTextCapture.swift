@@ -2,7 +2,7 @@
 //  AIPolishTextCapture.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色纯逻辑按句取文（3.2.49/b59）：真机 b57/b58 坐实宿主
+//  AI 润色纯逻辑按句取文（3.2.50/b60）：真机 b57/b58/b59 坐实宿主
 //  documentContextBeforeInput/AfterInput 只给光标所在当前句。本版不再假设
 //  快照连续，而是：
 //  1) 在当前句内小步左移到句首（每次不超过 before 剩余长度）；
@@ -68,7 +68,10 @@ public struct AIPolishCaptureState {
   public private(set) var capturedText: String
   public private(set) var totalMoved: Int
   public private(set) var steps: Int
-  public private(set) var isComplete: Bool
+  /// 3.2.50/b60：是否已确认到达文首（句首再左移快照无变化）。
+  public private(set) var reachedStart: Bool
+  /// 3.2.50/b60：逐句拼接是否一致（任何 .inconsistent 都会置 false）。
+  public private(set) var concatenationConsistent: Bool
   public private(set) var stoppedByStepLimit: Bool
   public private(set) var stoppedByCharacterLimit: Bool
   public private(set) var stoppedByStuck: Bool
@@ -76,14 +79,21 @@ public struct AIPolishCaptureState {
   public private(set) var lastBefore: String
   public private(set) var lastAfter: String
 
+  /// 3.2.50/b60：完整性只看「已到文首 + 逐句拼接一致」，不再受 moved 数字影响。
+  public var isComplete: Bool {
+    reachedStart && concatenationConsistent
+  }
+
   /// 当前句完整文本（宿主快照 before+after）。
   public var currentSentence: String { lastBefore + lastAfter }
   /// 是否在句首（宿主 before 为空）。注意：句首不等于文首，还要再左移确认。
   public var isAtSentenceStart: Bool { lastBefore.isEmpty }
 
-  /// 未取全（被任何上限/异常截停，或明确不一致）。
+  /// 未取全（被任何上限/异常截停，或明确不一致）。已到文首且拼接一致时绝不因 moved 判截断。
   public var isTruncated: Bool {
-    !isComplete && (stoppedByStepLimit || stoppedByCharacterLimit || stoppedByStuck || stoppedByInconsistent)
+    if !concatenationConsistent { return true }
+    if reachedStart { return false }
+    return stoppedByStepLimit || stoppedByCharacterLimit || stoppedByStuck || stoppedByInconsistent
   }
 
   /// 是否还应继续左移取文。
@@ -104,7 +114,8 @@ public struct AIPolishCaptureState {
     steps = 0
     // 3.2.49/b59：句首 before 为空不等于文首（前面可能还有句子），
     // 必须由循环再左移一次确认文首后才置 complete。
-    isComplete = false
+    reachedStart = false
+    concatenationConsistent = true
     stoppedByStepLimit = false
     stoppedByCharacterLimit = before.count > Self.maxCharacters
     stoppedByStuck = false
@@ -115,7 +126,17 @@ public struct AIPolishCaptureState {
 
   /// 句首探测无位移/等待超时时由控制器调用：确认到达文首。
   public mutating func markReachedStart() {
-    isComplete = true
+    markReachedStartAndReconcileMoved()
+  }
+
+  /// 3.2.50/b60：到文首后，原光标到文首的真实左移距离就是已捕获文本长度。
+  /// 逐句累计若因请求封顶/宿主快照有偏差，在此对齐 moved 与 capturedLen；
+  /// 完整性仍只看 reachedStart + 拼接一致，不拿 moved 做判定。
+  private mutating func markReachedStartAndReconcileMoved() {
+    reachedStart = true
+    if concatenationConsistent {
+      totalMoved = capturedText.count
+    }
   }
 
   /// 应用一次左移后的宿主快照。requestedLeftOffset 为本次请求左移格数（正数）。
@@ -141,11 +162,16 @@ public struct AIPolishCaptureState {
     if oldBefore.isEmpty {
       if newBefore == oldBefore, newAfter == oldAfter {
         // 句首再左移快照不变：到达文首（不是「句首即文首」的提前判全）。
-        isComplete = true
+        markReachedStartAndReconcileMoved()
         return .reachedStart
       }
       // 跨入上一句：newBefore+newAfter 即上一整句，前插。
-      // 3.2.49/b59：跨句步真实位移就是请求的 1 格，绝不拿新句 before/after 长度充位移。
+      // 3.2.50/b60：跨句步真实位移就是请求的 1 格，绝不拿新句 before/after 长度充位移。
+      guard !newSentence.isEmpty else {
+        concatenationConsistent = false
+        stoppedByInconsistent = true
+        return .inconsistent
+      }
       let real = 1
       capturedText = newSentence + capturedText
       totalMoved += real
@@ -166,23 +192,31 @@ public struct AIPolishCaptureState {
 
     // 情况 2：同一句内左移。oldBefore 应缩短为 newBefore（前缀），
     // newAfter = 被跨过部分 + oldAfter；只累计真实位移，不拼字。
-    if newSentence == oldSentence {
-      guard oldBefore.hasPrefix(newBefore), newBefore.count < oldBefore.count else {
-        stoppedByInconsistent = true
-        return .inconsistent
-      }
+    // 3.2.50/b60：句内步 real = 实测左移量（oldBefore.count - newBefore.count），
+    // 再按本次请求量封顶；宿主部分生效时按实测值记，绝不拿整句长度充位移。
+    if oldBefore.hasPrefix(newBefore), newBefore.count < oldBefore.count {
       let movedPart = String(oldBefore.dropFirst(newBefore.count))
-      guard newAfter == movedPart + oldAfter else {
-        stoppedByInconsistent = true
-        return .inconsistent
+      if newAfter == movedPart + oldAfter {
+        let measured = movedPart.count
+        let real = min(max(0, requestedLeftOffset), measured)
+        guard real > 0 else {
+          concatenationConsistent = false
+          stoppedByInconsistent = true
+          return .inconsistent
+        }
+        totalMoved += real
+        steps += 1
+        lastBefore = newBefore
+        lastAfter = newAfter
+        checkLimitsAfterUpdate()
+        return .advanced(realDisplacement: real)
       }
-      let real = oldBefore.count - newBefore.count
-      totalMoved += real
-      steps += 1
-      lastBefore = newBefore
-      lastAfter = newAfter
-      checkLimitsAfterUpdate()
-      return .advanced(realDisplacement: real)
+    }
+    // 同一句却既不是前缀缩短也不是 after 一致：真不一致，绝不静默拼残文。
+    if newSentence == oldSentence {
+      concatenationConsistent = false
+      stoppedByInconsistent = true
+      return .inconsistent
     }
 
     // 情况 3：句内请求却跨了句界（宿主一次移动超过请求或句界归属差异）。
@@ -193,6 +227,7 @@ public struct AIPolishCaptureState {
     let computed = oldBefore.count + newAfter.count
     let real = min(max(0, requestedLeftOffset), computed)
     guard real > 0, !newSentence.isEmpty else {
+      concatenationConsistent = false
       stoppedByInconsistent = true
       return .inconsistent
     }

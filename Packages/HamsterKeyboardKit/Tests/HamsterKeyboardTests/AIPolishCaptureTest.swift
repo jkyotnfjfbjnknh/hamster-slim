@@ -2,7 +2,7 @@
 //  AIPolishCaptureTest.swift
 //  HamsterKeyboardKitTests
 //
-//  AI 润色按句取文/回移纯逻辑单测（3.2.49/b59）。假宿主按真机 b57 坐实模型：
+//  AI 润色按句取文/回移纯逻辑单测（3.2.50/b60）。假宿主按真机 b57 坐实模型：
 //  documentContextBeforeInput/AfterInput 只给当前句；跨句给新句；
 //  selectedText 可模拟首尾句双空格拼接。只测纯逻辑状态机，不依赖 UIKit。
 //
@@ -18,13 +18,20 @@ private final class FakeSentenceHost {
   private var chars: [Character]
   private(set) var cursor: Int
   private let boundaryBelongsToPrevious: Bool
+  private let maxEffectiveMove: Int?
   private let sentences: [(start: Int, end: Int)]
   private static let terminators: Set<Character> = ["。", "！", "？", "!", "?"]
 
-  init(text: String, cursor: Int? = nil, boundaryBelongsToPrevious: Bool = false) {
+  init(
+    text: String,
+    cursor: Int? = nil,
+    boundaryBelongsToPrevious: Bool = false,
+    maxEffectiveMove: Int? = nil
+  ) {
     self.chars = Array(text)
     self.cursor = cursor ?? self.chars.count
     self.boundaryBelongsToPrevious = boundaryBelongsToPrevious
+    self.maxEffectiveMove = maxEffectiveMove
     self.sentences = Self.computeSentences(self.chars)
   }
 
@@ -78,7 +85,13 @@ private final class FakeSentenceHost {
   }
 
   func adjust(by offset: Int) {
-    cursor = max(0, min(chars.count, cursor + offset))
+    let effective: Int
+    if let maxEffectiveMove {
+      effective = max(-maxEffectiveMove, min(maxEffectiveMove, offset))
+    } else {
+      effective = offset
+    }
+    cursor = max(0, min(chars.count, cursor + effective))
   }
 
   /// 与控制器同口径驱动真实 AIPolishCaptureState。
@@ -199,8 +212,7 @@ final class AIPolishCaptureTest: XCTestCase {
       + "第五句话再加一些文字确保每句长度都不一样让取文步骤更接近真机上的长文本与日志长度。"
       + "第六句话继续补充内容让取文步骤多一些并且回移时经过多个句界也不出错并且不误判。"
       + "第七句话结束全文，总字数接近两百八十，回移双确认成功即可。"
-    XCTAssertGreaterThanOrEqual(text.count, 270)
-    XCTAssertLessThanOrEqual(text.count, 300)
+    XCTAssertEqual(text.count, 275)
     assertFullCaptureAndRestore(text: text)
     assertFullCaptureAndRestore(text: text, boundaryBelongsToPrevious: true)
     let host = FakeSentenceHost(text: text)
@@ -288,5 +300,98 @@ final class AIPolishCaptureTest: XCTestCase {
     let text = "你好！今天？很好。"
     assertFullCaptureAndRestore(text: text)
     assertFullCaptureAndRestore(text: text, boundaryBelongsToPrevious: true)
+  }
+
+  func testSharedPrefixBoundaryIsNotMistakenForInSentenceMove() {
+    // 前一句恰为后一句前缀（共享字）时，句界跳变仍须前插整句，不能当句内缩短。
+    assertFullCaptureAndRestore(text: "哈。哈哈。")
+    assertFullCaptureAndRestore(text: "哈。哈哈。", boundaryBelongsToPrevious: true)
+  }
+
+  func testPartialHostEffectiveMoveUsesMeasuredDisplacement() {
+    let text = "第一句话写得比较长一些用来测试分段左移。"
+      + "第二句话也写得长一点点方便验证。"
+      + "第三句话继续写长一些内容。"
+    let host = FakeSentenceHost(text: text, maxEffectiveMove: 3)
+    let originalBefore = host.before
+    let originalAfter = host.after
+    let originalCursor = host.cursor
+    let state = host.runCapture()
+    XCTAssertEqual(state.capturedText, text)
+    XCTAssertTrue(state.isComplete)
+    XCTAssertTrue(state.reachedStart)
+    XCTAssertFalse(state.isTruncated)
+    XCTAssertEqual(state.totalMoved, state.capturedText.count)
+    XCTAssertEqual(state.totalMoved, originalCursor)
+    let restored = host.runRestore(
+      moved: state.totalMoved,
+      originalBefore: originalBefore,
+      originalAfter: originalAfter)
+    XCTAssertNil(restored.error)
+    XCTAssertEqual(host.cursor, originalCursor)
+    XCTAssertEqual(host.before, originalBefore)
+    XCTAssertEqual(host.after, originalAfter)
+  }
+
+  func testCaptureCrossSentenceStepCountsOneNotNewSentenceLength() {
+    var state = AIPolishCaptureState(before: "", after: "第三句。")
+    let outcome = state.applyStep(
+      newBefore: "第二句。第三句。",
+      newAfter: "",
+      requestedLeftOffset: 1)
+    XCTAssertEqual(outcome, .advanced(realDisplacement: 1))
+    XCTAssertEqual(state.totalMoved, 1)
+    XCTAssertEqual(state.capturedText, "第二句。第三句。")
+  }
+
+  func testReachedStartWithConsistentConcatIsCompleteDespiteMovedDrift() {
+    // 宿主句内一次多移（requested=2 实测 4）：按请求封顶后 moved 暂时小于 captured，
+    // 到文首后仍必须判完整，并把 moved 对齐到 captured 真实长度。
+    var state = AIPolishCaptureState(before: "abcdef", after: "")
+    let step1 = state.applyStep(
+      newBefore: "ab",
+      newAfter: "cdef",
+      requestedLeftOffset: 2)
+    XCTAssertEqual(step1, .advanced(realDisplacement: 2))
+    XCTAssertEqual(state.totalMoved, 2)
+    XCTAssertEqual(state.capturedText.count, 6)
+    let step2 = state.applyStep(
+      newBefore: "",
+      newAfter: "abcdef",
+      requestedLeftOffset: 2)
+    XCTAssertEqual(step2, .advanced(realDisplacement: 2))
+    let start = state.applyStep(
+      newBefore: "",
+      newAfter: "abcdef",
+      requestedLeftOffset: 1)
+    XCTAssertEqual(start, .reachedStart)
+    XCTAssertTrue(state.reachedStart)
+    XCTAssertTrue(state.isComplete)
+    XCTAssertFalse(state.isTruncated)
+    XCTAssertEqual(state.totalMoved, state.capturedText.count)
+    XCTAssertEqual(state.totalMoved, 6)
+  }
+
+  func testTrueIncompleteOver2000CharactersStillReportsCaptureIncomplete() {
+    // 单句超 2000 字：初始 before 就超限，未到文首必须判不完整。
+    let oneLong = String(repeating: "长", count: 2001)
+    let singleHost = FakeSentenceHost(text: oneLong)
+    let single = singleHost.runCapture()
+    XCTAssertFalse(single.reachedStart)
+    XCTAssertFalse(single.isComplete)
+    XCTAssertTrue(single.isTruncated)
+    XCTAssertTrue(single.stoppedByCharacterLimit)
+
+    // 多句总长超 2000 字：取到 2000 上限就停，未到文首必须判不完整。
+    let unit = "一二三四五六七八九十。"
+    let multi = String(repeating: unit, count: 210)
+    XCTAssertGreaterThan(multi.count, AIPolishCaptureState.maxCharacters)
+    let multiHost = FakeSentenceHost(text: multi)
+    let multiState = multiHost.runCapture()
+    XCTAssertFalse(multiState.reachedStart)
+    XCTAssertFalse(multiState.isComplete)
+    XCTAssertTrue(multiState.isTruncated)
+    XCTAssertTrue(multiState.stoppedByCharacterLimit)
+    XCTAssertGreaterThan(multiState.capturedText.count, AIPolishCaptureState.maxCharacters)
   }
 }
