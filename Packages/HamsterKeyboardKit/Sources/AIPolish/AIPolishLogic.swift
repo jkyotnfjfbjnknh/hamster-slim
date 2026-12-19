@@ -240,31 +240,59 @@ public struct AIPolishBackwardCaptureState: Equatable {
     movedCharacters += offset
   }
 
+  /// 3.2.49: earlier 末尾与 captured 开头的最长重叠长度（按 Character）。
+  private static func overlapLength(earlier: String, captured: String) -> Int {
+    let earlierChars = Array(earlier)
+    let capturedChars = Array(captured)
+    let maxOverlap = min(earlierChars.count, capturedChars.count)
+    guard maxOverlap > 0 else { return 0 }
+    for length in stride(from: maxOverlap, through: 1, by: -1) {
+      if Array(earlierChars.suffix(length)) == Array(capturedChars.prefix(length)) {
+        return length
+      }
+    }
+    return 0
+  }
+
   /// 接收在新光标位置读到的 earlier；空串视为已到文档开头/无进展。
   @discardableResult
   public mutating func acceptEarlierContext(_ earlier: String) -> Bool {
-    guard !earlier.isEmpty else { return false }
-    captured = AIPolishLogic.suffixLimited(earlier + captured, maxLength: maxLength)
-    chunk = earlier
-    return true
+    acceptEarlierContext(earlier, bridgingGap: "")
   }
 
   /// 3.2.46: 句界/段界恢复用。宿主在句界处把前文截断成空串时，向左 1 格越过边界，
   /// 用 documentContextAfterInput 里补回的 gap（跨过的那几个字符）把更早前文与已取文本接起来。
+  /// 3.2.49: 拼接前裁掉 earlier 末尾与 captured 开头的重叠，宿主只左移部分距离时不再反复拼入同一段。
   @discardableResult
   public mutating func acceptEarlierContext(_ earlier: String, bridgingGap gap: String) -> Bool {
     guard !earlier.isEmpty else { return false }
-    captured = AIPolishLogic.suffixLimited(earlier + gap + captured, maxLength: maxLength)
+    let overlap = Self.overlapLength(earlier: earlier, captured: captured)
+    let trimmedEarlier = overlap > 0 ? String(earlier.dropLast(overlap)) : earlier
+    captured = AIPolishLogic.suffixLimited(trimmedEarlier + gap + captured, maxLength: maxLength)
     chunk = earlier
     return true
+  }
+
+  /// 3.2.49: 仅当 after 以「gap + chunk」为精确前缀时返回 gap；找不到完整 chunk 返回 nil。
+  func exactGapBeforeChunk(in after: String) -> String? {
+    guard !chunk.isEmpty else { return nil }
+    let afterChars = Array(after)
+    let chunkChars = Array(chunk)
+    guard afterChars.count >= chunkChars.count else { return nil }
+    for start in 0...(afterChars.count - chunkChars.count) {
+      guard Array(afterChars[start..<(start + chunkChars.count)]) == chunkChars else { continue }
+      let gap = String(afterChars[0..<start])
+      guard after.hasPrefix(gap + chunk) else { return nil }
+      return gap
+    }
+    return nil
   }
 
   /// 3.2.46: 从新光标位置的 after 里取出「新光标与旧 chunk 之间」的 gap。
   /// 宿主把光标落在句号前、或跨句界时 before 可能只给到句号前，after 开头会带上
   /// 被跨过的标点；把它插回 earlier 与 captured 之间，避免丢字。
   public func gapBeforeChunk(in after: String) -> String {
-    guard !chunk.isEmpty, let range = after.range(of: chunk) else { return "" }
-    return String(after[after.startIndex ..< range.lowerBound])
+    exactGapBeforeChunk(in: after) ?? ""
   }
 
   /// 把光标移回原位置的右移量。
@@ -426,8 +454,16 @@ public final class AIPolishBackwardCaptureDriver {
     ) { changed in
       // 强引用 self，保证取消后驱动器活到把回移指令发出去。
       if changed, pending > 0 {
-        self.movedCharacters += pending
-        self.appliedLeftMoves.append(pending)
+        let oldChunk = beforeSnapshot.isEmpty ? self.state.chunk : beforeSnapshot
+        let actualMove = self.confirmedLeftDisplacement(
+          previousChunk: oldChunk,
+          newBefore: self.environment.readBefore() ?? "",
+          newAfter: self.environment.readAfter() ?? "",
+          requested: pending)
+        if actualMove > 0 {
+          self.movedCharacters += actualMove
+          self.appliedLeftMoves.append(actualMove)
+        }
       }
       if self.movedCharacters > 0 {
         self.restoreCursor { _ in }
@@ -444,6 +480,35 @@ public final class AIPolishBackwardCaptureDriver {
     let callback = completion
     completion = nil
     callback?(result)
+  }
+
+  /// 3.2.49: 根据宿主实际返回的前文/后文确认本次向左移动真正生效的字符数。
+  private func confirmedLeftDisplacement(
+    previousChunk: String,
+    newBefore: String,
+    newAfter: String,
+    requested: Int
+  ) -> Int {
+    guard requested > 0 else { return 0 }
+    if !newBefore.isEmpty {
+      if previousChunk.hasPrefix(newBefore) {
+        let moved = previousChunk.count - newBefore.count
+        if moved > 0 { return min(moved, requested) }
+      }
+      return requested
+    }
+    // 新前文为空：可能到文档开头或宿主在句界截断。用旧 chunk 末尾与新 after 开头的
+    // 重叠（即新光标到旧光标之间的字符）确认实际位移；对不上再按请求量兜底。
+    let oldChars = Array(previousChunk)
+    let afterChars = Array(newAfter)
+    let maxOverlap = min(min(oldChars.count, afterChars.count), requested)
+    guard maxOverlap > 0 else { return requested }
+    for length in stride(from: maxOverlap, through: 1, by: -1) {
+      if Array(oldChars.suffix(length)) == Array(afterChars.prefix(length)) {
+        return length
+      }
+    }
+    return requested
   }
 
   private func probeNext() {
@@ -478,20 +543,34 @@ public final class AIPolishBackwardCaptureDriver {
         return
       }
       self.pendingMoveOffset = 0
-      self.movedCharacters += offset
-      self.appliedLeftMoves.append(offset)
+      let oldChunk = self.state.chunk
       let newBefore = self.environment.readBefore() ?? ""
       let newAfter = self.environment.readAfter() ?? ""
+      let actualMove = self.confirmedLeftDisplacement(
+        previousChunk: oldChunk,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requested: offset)
+      if actualMove > 0 {
+        self.movedCharacters += actualMove
+        self.appliedLeftMoves.append(actualMove)
+      }
       if newBefore.isEmpty {
         self.boundaryProbes = 0
         self.recoverFromBoundary(before: newBefore, after: newAfter)
         return
       }
-      guard newBefore != self.state.chunk else {
+      guard newBefore != oldChunk else {
         self.finish(incomplete: true)
         return
       }
-      let gap = self.state.gapBeforeChunk(in: newAfter)
+      let gap: String
+      if oldChunk.hasPrefix(newBefore) {
+        // 新光标仍在旧可见块内，没有跨过 gap；避免 after 中的重复文本被误判成 gap。
+        gap = ""
+      } else {
+        gap = self.state.gapBeforeChunk(in: newAfter)
+      }
       guard self.state.acceptEarlierContext(newBefore, bridgingGap: gap) else {
         self.finish(incomplete: true)
         return
@@ -546,14 +625,15 @@ public final class AIPolishBackwardCaptureDriver {
       self.appliedLeftMoves.append(1)
       let newBefore = self.environment.readBefore() ?? ""
       let gap: String
-      if currentAfter.contains(self.state.chunk) {
-        gap = self.state.gapBeforeChunk(in: currentAfter)
+      if let exactGap = self.state.exactGapBeforeChunk(in: currentAfter) {
+        gap = exactGap
       } else {
         // 3.2.46 修复：有的宿主 documentContextAfterInput 也只给到下一个句号（含），
         // after 里根本不含旧 chunk（例如光标前是「。」，after 只有「。」）。
         // 此时自句界起已向左探过 boundaryProbes 格，跨过的 gap 就是这 k 个字符，
-        // 直接取 after 的前缀；不能因找不到 chunk 就返回空串把句号丢掉。
-        gap = String(currentAfter.prefix(self.boundaryProbes))
+        // 直接取 after 的前缀；3.2.49 校验它必须是 after 的精确前缀。
+        let skipped = String(currentAfter.prefix(self.boundaryProbes))
+        gap = currentAfter.hasPrefix(skipped) ? skipped : ""
       }
       guard self.state.acceptEarlierContext(newBefore, bridgingGap: gap) else {
         self.finish(incomplete: true)

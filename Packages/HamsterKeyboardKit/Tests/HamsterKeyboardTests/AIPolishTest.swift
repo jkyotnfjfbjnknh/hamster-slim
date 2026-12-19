@@ -77,6 +77,8 @@ private final class FakeAIPolishHost {
   var ignorePositiveMoves = false
   /// 3.2.48: 宿主单次正向移动上限（模拟 adjustTextPosition 大步回移被截断）。
   var maxPositiveMove: Int?
+  /// 3.2.49: 宿主单次负向移动上限（模拟向左大步取文只生效 1 格）。
+  var maxNegativeMove: Int?
   /// 3.2.48: 正向移动遇到句界（句号等）就停住（模拟宿主句界停）。
   var stopPositiveAtSentenceBoundary = false
   /// 3.2.46: 模拟宿主先更新 after、before 晚一拍才刷新（真机可能发生）。
@@ -130,6 +132,11 @@ private final class FakeAIPolishHost {
   private func apply(_ offset: Int) {
     let oldBefore = beforeProvider(document, cursor)
     var effective = offset
+    if offset < 0 {
+      if let cap = maxNegativeMove {
+        effective = max(effective, -max(1, cap))
+      }
+    }
     if offset > 0 {
       if let cap = maxPositiveMove {
         effective = min(effective, max(1, cap))
@@ -1043,6 +1050,38 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(host.document, text, "回移不得改动原文")
     let positiveOffsets = host.adjustOffsets.filter { $0 > 0 }
     XCTAssertGreaterThan(positiveOffsets.count, 1, "句界停住后必须继续分步回移")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  // MARK: - 3.2.49 宿主左移只生效 1 格：拼接去重叠 + 实际位移
+
+  func testBackwardCaptureDriverDeduplicatesWhenHostMovesLeftOnlyOneCharacter() {
+    let clock = FakeAIPolishClock()
+    let text = "一二三四五六七八九十一二三四五六七"
+    XCTAssertEqual(text.count, 17)
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: { document, cursor in
+        String(Array(document).prefix(cursor))
+      },
+      afterProvider: { document, cursor in
+        String(Array(document).dropFirst(cursor))
+      })
+    host.clock = clock
+    host.maxNegativeMove = 1
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 2.0,
+      totalTimeout: 5.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "宿主每次只左移 1 格时不得把同一段反复拼入")
+    XCTAssertEqual(result?.restoreOffset, 17, "回移量按实际确认生效的左移量累计")
+    XCTAssertEqual(result?.cursorRestored, true)
+    XCTAssertEqual(host.cursor, text.count, "光标必须回到原位")
+    XCTAssertEqual(host.document, text)
     XCTAssertEqual(host.observerCount, 0)
   }
 
