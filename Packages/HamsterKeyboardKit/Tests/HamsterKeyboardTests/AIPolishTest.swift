@@ -75,6 +75,10 @@ private final class FakeAIPolishHost {
   var applyDelay: TimeInterval = 0
   var ignoreMoves = false
   var ignorePositiveMoves = false
+  /// 3.2.48: 宿主单次正向移动上限（模拟 adjustTextPosition 大步回移被截断）。
+  var maxPositiveMove: Int?
+  /// 3.2.48: 正向移动遇到句界（句号等）就停住（模拟宿主句界停）。
+  var stopPositiveAtSentenceBoundary = false
   /// 3.2.46: 模拟宿主先更新 after、before 晚一拍才刷新（真机可能发生）。
   var beforeLag: TimeInterval = 0
   private var laggedBefore: String?
@@ -125,7 +129,26 @@ private final class FakeAIPolishHost {
 
   private func apply(_ offset: Int) {
     let oldBefore = beforeProvider(document, cursor)
-    cursor = min(max(cursor + offset, 0), characters.count)
+    var effective = offset
+    if offset > 0 {
+      if let cap = maxPositiveMove {
+        effective = min(effective, max(1, cap))
+      }
+      if stopPositiveAtSentenceBoundary {
+        var distance = 0
+        var index = cursor
+        while index < characters.count, distance < effective {
+          let ch = characters[index]
+          distance += 1
+          index += 1
+          if ch == "。" || ch == "！" || ch == "？" || ch == "." || ch == "!" || ch == "?" || ch == "\n" {
+            break
+          }
+        }
+        effective = min(effective, distance)
+      }
+    }
+    cursor = min(max(cursor + effective, 0), characters.count)
     if beforeLag > 0, let clock {
       laggedBefore = oldBefore
       beforeLagUntil = clock.now + beforeLag
@@ -669,7 +692,9 @@ final class AIPolishTest: XCTestCase {
     XCTAssertEqual(host.cursor, text.count, "光标必须回到原位")
     XCTAssertEqual(host.before, "第三句。")
     XCTAssertEqual(host.after, "")
-    XCTAssertEqual(host.adjustOffsets.last, text.count, "最后一步必须是把光标移回原位")
+    let positiveOffsets = host.adjustOffsets.filter { $0 > 0 }
+    XCTAssertGreaterThan(positiveOffsets.count, 1, "3.2.48: 回移必须分步进行")
+    XCTAssertEqual(positiveOffsets.reduce(0, +), text.count, "分步回移总量必须等于实际左移量")
     XCTAssertEqual(host.observerCount, 0, "结束后必须退订选区回调")
   }
 
@@ -952,6 +977,72 @@ final class AIPolishTest: XCTestCase {
 
     XCTAssertEqual(result?.cursorRestored, false, "回移没生效时必须明确报失败，宽容判定不得误放行")
     XCTAssertEqual(host.document, text, "恢复失败时原文必须保持不变")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  // MARK: - 3.2.48 宿主单次正向移动截断 / 句界停：分步回移必须真回位
+
+  func testBackwardCaptureDriverRestoresCursorWhenHostCapsSinglePositiveMove() {
+    let clock = FakeAIPolishClock()
+    let text = "第一句。第二句。第三句。"
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: sentenceInclusiveBefore,
+      afterProvider: sentenceAfter)
+    host.clock = clock
+    host.maxPositiveMove = 2
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 2.0,
+      totalTimeout: 3.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "分步回移前应已取到完整多句前文")
+    XCTAssertEqual(result?.restoreOffset, text.count)
+    XCTAssertEqual(result?.cursorRestored, true, "宿主单次正向移动被截断时也必须分步回到原位")
+    XCTAssertEqual(host.cursor, text.count, "光标必须真回到原位")
+    XCTAssertEqual(host.before, "第三句。")
+    XCTAssertEqual(host.after, "")
+    let positiveOffsets = host.adjustOffsets.filter { $0 > 0 }
+    XCTAssertGreaterThan(positiveOffsets.count, 1, "单次正向移动被截断后必须继续分步回移")
+    XCTAssertEqual(host.document, text, "回移不得改动原文")
+    XCTAssertEqual(host.observerCount, 0)
+  }
+
+  func testBackwardCaptureDriverRestoresCursorWhenHostStopsPositiveMoveAtSentenceBoundary() {
+    let clock = FakeAIPolishClock()
+    let text = "一。二。三。"
+    var hostRef: FakeAIPolishHost!
+    let host = FakeAIPolishHost(
+      text: text,
+      beforeProvider: { document, cursor in
+        // 初始宿主把前两句作为一块给出，回移时大步会跨过句界。
+        if (hostRef?.adjustOffsets.isEmpty ?? true), cursor == text.count {
+          return "二。三。"
+        }
+        return self.sentenceInclusiveBefore(document, cursor)
+      },
+      afterProvider: sentenceAfter)
+    hostRef = host
+    host.clock = clock
+    host.stopPositiveAtSentenceBoundary = true
+    let options = AIPolishBackwardCaptureDriver.Options(
+      pollInterval: 0.02,
+      stepTimeout: 0.1,
+      restoreTimeout: 2.0,
+      totalTimeout: 3.0)
+    let driver = makeCaptureDriver(host: host, clock: clock, options: options)
+    let result = driveToCompletion(driver: driver, clock: clock)
+
+    XCTAssertEqual(result?.captured, text, "句界停住回移前应已取到完整多句前文")
+    XCTAssertEqual(result?.restoreOffset, text.count)
+    XCTAssertEqual(result?.cursorRestored, true, "宿主在句界停住大步回移时也必须继续分步回到原位")
+    XCTAssertEqual(host.cursor, text.count, "光标必须真回到原位")
+    XCTAssertEqual(host.document, text, "回移不得改动原文")
+    let positiveOffsets = host.adjustOffsets.filter { $0 > 0 }
+    XCTAssertGreaterThan(positiveOffsets.count, 1, "句界停住后必须继续分步回移")
     XCTAssertEqual(host.observerCount, 0)
   }
 

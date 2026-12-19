@@ -315,6 +315,11 @@ public final class AIPolishBackwardCaptureDriver {
     public var stepTimeout: TimeInterval
     public var restoreTimeout: TimeInterval
     public var totalTimeout: TimeInterval
+    /// 3.2.48: 回移时单次 adjustTextPosition 的最大步长。宿主可能对单次正向移动
+    /// 有上限或在句界停住，大步一次移回会被截断；分步走并逐步等回调确认。
+    public var maxRestoreStep: Int
+    /// 3.2.48: 每一步回移发出的可观测回调（步长），供日志/单测确认确实是分步回移。
+    public var onRestoreStep: ((Int) -> Void)?
 
     public init(
       maxLength: Int = AIPolishLogic.maximumContextLength,
@@ -322,8 +327,10 @@ public final class AIPolishBackwardCaptureDriver {
       maxBoundaryProbes: Int = 8,
       pollInterval: TimeInterval = 0.02,
       stepTimeout: TimeInterval = 0.5,
-      restoreTimeout: TimeInterval = 0.8,
-      totalTimeout: TimeInterval = 5.0
+      restoreTimeout: TimeInterval = 2.0,
+      totalTimeout: TimeInterval = 5.0,
+      maxRestoreStep: Int = 4,
+      onRestoreStep: ((Int) -> Void)? = nil
     ) {
       self.maxLength = maxLength
       self.maxBackwardSteps = maxBackwardSteps
@@ -332,6 +339,8 @@ public final class AIPolishBackwardCaptureDriver {
       self.stepTimeout = stepTimeout
       self.restoreTimeout = restoreTimeout
       self.totalTimeout = totalTimeout
+      self.maxRestoreStep = maxRestoreStep
+      self.onRestoreStep = onRestoreStep
     }
   }
 
@@ -356,6 +365,8 @@ public final class AIPolishBackwardCaptureDriver {
   private let initialAfter: String
   private var state: AIPolishBackwardCaptureState
   private var movedCharacters = 0
+  /// 3.2.48: 按发生顺序记录每一步已确认生效的向左移动量，回移时按逆序分步走。
+  private var appliedLeftMoves: [Int] = []
   /// 已发出但宿主尚未确认生效的向左移动量（取消/超时时用来对齐回移量）。
   private var pendingMoveOffset = 0
   private var steps = 0
@@ -399,9 +410,8 @@ public final class AIPolishBackwardCaptureDriver {
     let pending = pendingMoveOffset
     pendingMoveOffset = 0
     guard pending > 0 else {
-      let offset = movedCharacters
-      guard offset > 0 else { return }
-      environment.adjust(offset)
+      guard movedCharacters > 0 else { return }
+      restoreCursor { _ in }
       return
     }
     let beforeSnapshot = environment.readBefore() ?? ""
@@ -415,8 +425,13 @@ public final class AIPolishBackwardCaptureDriver {
       }
     ) { changed in
       // 强引用 self，保证取消后驱动器活到把回移指令发出去。
-      let offset = self.movedCharacters + (changed ? pending : 0)
-      if offset > 0 { self.environment.adjust(offset) }
+      if changed, pending > 0 {
+        self.movedCharacters += pending
+        self.appliedLeftMoves.append(pending)
+      }
+      if self.movedCharacters > 0 {
+        self.restoreCursor { _ in }
+      }
     }
   }
 
@@ -464,6 +479,7 @@ public final class AIPolishBackwardCaptureDriver {
       }
       self.pendingMoveOffset = 0
       self.movedCharacters += offset
+      self.appliedLeftMoves.append(offset)
       let newBefore = self.environment.readBefore() ?? ""
       let newAfter = self.environment.readAfter() ?? ""
       if newBefore.isEmpty {
@@ -513,6 +529,7 @@ public final class AIPolishBackwardCaptureDriver {
         if currentAfter != afterSnapshot {
           // 移动已生效（after 变了），但宿主在这一格仍只给空前文：计入回移量继续向左探。
           self.movedCharacters += 1
+          self.appliedLeftMoves.append(1)
           if self.boundaryProbes < self.options.maxBoundaryProbes,
              self.environment.now() < self.deadline {
             self.recoverFromBoundary(before: "", after: currentAfter)
@@ -526,6 +543,7 @@ public final class AIPolishBackwardCaptureDriver {
         return
       }
       self.movedCharacters += 1
+      self.appliedLeftMoves.append(1)
       let newBefore = self.environment.readBefore() ?? ""
       let gap: String
       if currentAfter.contains(self.state.chunk) {
@@ -565,7 +583,7 @@ public final class AIPolishBackwardCaptureDriver {
         captureIncomplete: incomplete))
       return
     }
-    restoreCursor(offset: offset) { [weak self] restored in
+    restoreCursor { [weak self] restored in
       guard let self else { return }
       callback?(Result(
         captured: self.state.captured,
@@ -612,65 +630,168 @@ public final class AIPolishBackwardCaptureDriver {
     return false
   }
 
-  private func restoreCursor(offset: Int, completion: @escaping (Bool) -> Void) {
-    // 3.2.47: 记下回移前（最左侧）的可见块，作为「移动量落定」的对照。
-    let beforeAtLeft = environment.readBefore() ?? ""
-    environment.adjust(offset)
-    waitToken += 1
-    let token = waitToken
+  /// 3.2.48: 回移改为分步进行，每步等宿主回调确认 before 变化后再走下一步。
+  /// 宿主对单次 adjustTextPosition 可能有上限或在句界停住，一次大步回移会被
+  /// 截断在「第一句话句号后」；按取文时记录的移动量逆序拆成小步，直到 before
+  /// 回到初始可见块、且 after 也确认，才回报 cursorRestored = true。
+  private func restoreCursor(completion: @escaping (Bool) -> Void) {
+    let totalOffset = movedCharacters
+    guard totalOffset > 0 else {
+      completion(true)
+      return
+    }
+    let maxStep = max(1, options.maxRestoreStep)
+    var steps: [Int] = []
+    var recordedTotal = 0
+    for move in appliedLeftMoves.reversed() where move > 0 {
+      var remaining = move
+      while remaining > 0 {
+        let step = min(remaining, maxStep)
+        steps.append(step)
+        remaining -= step
+      }
+      recordedTotal += move
+    }
+    if recordedTotal != totalOffset {
+      // 兜底：正常路径 recordedTotal == totalOffset；若取消/异常导致账不平，
+      // 按总移动量重新拆分，保证回移总量不多不少。
+      steps = []
+      var remaining = totalOffset
+      while remaining > 0 {
+        let step = min(remaining, maxStep)
+        steps.append(step)
+        remaining -= step
+      }
+    }
+
     let startedAt = environment.now()
+    let restoreDeadline = startedAt + options.restoreTimeout
+    var queueIndex = 0
+    var catchUpRemaining = totalOffset
     var settled = false
-    var unsubscribe: (() -> Void)?
 
     func settle(_ restored: Bool) {
       guard !settled else { return }
       settled = true
-      unsubscribe?()
-      unsubscribe = nil
-      if token == self.waitToken { self.waitCleanup = nil }
+      self.waitToken += 1
+      self.waitCleanup?()
+      self.waitCleanup = nil
       completion(restored)
     }
 
     func restoredNow() -> Bool {
       let before = self.environment.readBefore() ?? ""
       let after = self.environment.readAfter() ?? ""
-      // 最严格：前后文都与初始完全一致。
       if before == self.initialBefore && after == self.initialAfter { return true }
-      // 3.2.47: 真机宿主不保证全文对照（before 只给最后一句、after 截断到下一句），
-      // 改用可观测的可见块兼容判定，不再因截断粒度差异把已成功回移判成失败。
       let beforeOK = Self.visibleBeforeMatchesRestored(before, initial: self.initialBefore)
       let afterOK = Self.visibleAfterMatchesRestored(after, initial: self.initialAfter)
-      if beforeOK && afterOK { return true }
-      // 移动量落定：before 已从左侧位置回到初始可见块（宿主可能还没刷新 after，
-      // 或 after 仍停在左侧位置的旧值）。before 回到初始块已足以证明光标落回原位。
-      if beforeOK && before != beforeAtLeft { return true }
-      return false
+      // 3.2.48: b57 的「before 宽容匹配就放行」已撤掉；必须前后文都确认，
+      // 防止回移只走到某句句号后、before 恰好是初始块后缀时被误判成功。
+      return beforeOK && afterOK
     }
 
-    func poll() {
-      guard !settled, token == self.waitToken else { return }
+    func beforeReachedInitialBlock() -> Bool {
+      let before = self.environment.readBefore() ?? ""
+      return Self.visibleBeforeMatchesRestored(before, initial: self.initialBefore)
+    }
+
+    func waitForAfterConfirmation() {
+      guard !settled else { return }
       if restoredNow() {
         settle(true)
         return
       }
-      if self.environment.now() - startedAt >= self.options.restoreTimeout {
+      let remaining = restoreDeadline - self.environment.now()
+      guard remaining > 0 else {
         settle(false)
         return
       }
-      self.environment.scheduleAfter(self.options.pollInterval) { poll() }
+      waitForChange(
+        timeout: min(options.stepTimeout, remaining),
+        condition: { [weak self] in
+          guard let self else { return false }
+          return self.restoredNowInRestore()
+        }
+      ) { [weak self] changed in
+        guard let self, !settled else { return }
+        if changed {
+          settle(true)
+        } else if self.environment.now() >= restoreDeadline {
+          settle(false)
+        } else {
+          waitForAfterConfirmation()
+        }
+      }
     }
 
-    self.waitCleanup = {
-      settled = true
-      unsubscribe?()
-      unsubscribe = nil
+    func runNextStep() {
+      guard !settled else { return }
+      if self.environment.now() >= restoreDeadline {
+        settle(false)
+        return
+      }
+      let step: Int
+      if queueIndex < steps.count {
+        step = steps[queueIndex]
+        queueIndex += 1
+      } else {
+        guard catchUpRemaining > 0 else {
+          settle(false)
+          return
+        }
+        step = 1
+        catchUpRemaining -= 1
+      }
+      let beforeSnapshot = self.environment.readBefore() ?? ""
+      self.options.onRestoreStep?(step)
+      self.environment.adjust(step)
+      let remaining = max(0, restoreDeadline - self.environment.now())
+      let timeout = min(options.stepTimeout, remaining)
+      waitForChange(
+        timeout: timeout,
+        condition: { [weak self] in
+          guard let self else { return false }
+          return (self.environment.readBefore() ?? "") != beforeSnapshot
+        }
+      ) { [weak self] changed in
+        guard let self, !settled else { return }
+        guard changed else {
+          // 单次大步被宿主忽略：拆成更小的步重试（总请求量不变，不会越过原位）。
+          if step > 1 {
+            let first = step / 2
+            let second = step - first
+            steps.insert(contentsOf: [first, second], at: queueIndex)
+            runNextStep()
+          } else {
+            settle(false)
+          }
+          return
+        }
+        if self.restoredNowInRestore() {
+          settle(true)
+          return
+        }
+        if beforeReachedInitialBlock() {
+          // before 已回到初始可见块，但 after 可能还没刷新；停下不再右移，
+          // 等 after 确认（避免继续走过头）。
+          waitForAfterConfirmation()
+          return
+        }
+        runNextStep()
+      }
     }
 
-    unsubscribe = self.environment.observeSelectionChange { [weak self] in
-      guard let self, !settled, token == self.waitToken else { return }
-      if restoredNow() { settle(true) }
-    }
-    poll()
+    runNextStep()
+  }
+
+  /// 供 restoreCursor 内部嵌套闭包调用的共享判定（与局部 restoredNow 同口径）。
+  private func restoredNowInRestore() -> Bool {
+    let before = environment.readBefore() ?? ""
+    let after = environment.readAfter() ?? ""
+    if before == initialBefore && after == initialAfter { return true }
+    let beforeOK = Self.visibleBeforeMatchesRestored(before, initial: initialBefore)
+    let afterOK = Self.visibleAfterMatchesRestored(after, initial: initialAfter)
+    return beforeOK && afterOK
   }
 
   // MARK: - 等宿主刷新

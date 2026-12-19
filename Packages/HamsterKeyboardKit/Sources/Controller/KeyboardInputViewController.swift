@@ -851,9 +851,15 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       },
       now: { ProcessInfo.processInfo.systemUptime }
     )
-    let driver = AIPolishBackwardCaptureDriver(environment: environment)
+    // 3.2.48: 回移分步可观测——每一步调整都记日志，便于真机确认没有被宿主截断。
+    var options = AIPolishBackwardCaptureDriver.Options()
+    options.onRestoreStep = { step in
+      Logger.statistics.info("AI polish cursor restore step +\(step)")
+    }
+    let driver = AIPolishBackwardCaptureDriver(environment: environment, options: options)
     aiPolishCaptureDriver = driver
     driver.start { [weak self] result in
+      Logger.statistics.info("AI polish capture finished: captured=\(result.captured.count) restoreOffset=\(result.restoreOffset) cursorRestored=\(result.cursorRestored) captureIncomplete=\(result.captureIncomplete)")
       guard let self else { return }
       if self.aiPolishCaptureDriver === driver { self.aiPolishCaptureDriver = nil }
       if self.aiPolishCaptureInFlight { self.aiPolishCaptureInFlight = false }
