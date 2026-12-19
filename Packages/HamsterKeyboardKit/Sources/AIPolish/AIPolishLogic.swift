@@ -527,7 +527,16 @@ public final class AIPolishBackwardCaptureDriver {
       }
       self.movedCharacters += 1
       let newBefore = self.environment.readBefore() ?? ""
-      let gap = self.state.gapBeforeChunk(in: currentAfter)
+      let gap: String
+      if currentAfter.contains(self.state.chunk) {
+        gap = self.state.gapBeforeChunk(in: currentAfter)
+      } else {
+        // 3.2.46 修复：有的宿主 documentContextAfterInput 也只给到下一个句号（含），
+        // after 里根本不含旧 chunk（例如光标前是「。」，after 只有「。」）。
+        // 此时自句界起已向左探过 boundaryProbes 格，跨过的 gap 就是这 k 个字符，
+        // 直接取 after 的前缀；不能因找不到 chunk 就返回空串把句号丢掉。
+        gap = String(currentAfter.prefix(self.boundaryProbes))
+      }
       guard self.state.acceptEarlierContext(newBefore, bridgingGap: gap) else {
         self.finish(incomplete: true)
         return
