@@ -70,6 +70,7 @@ public extension KeyboardAction {
     case .chineseNineGrid(let symbol): return symbol.char
     case .cleanSpellingArea: return "重输"
     case .delimiter: return "分词"
+    case .aiPolish: return "AI"
     default: return nil
     }
   }

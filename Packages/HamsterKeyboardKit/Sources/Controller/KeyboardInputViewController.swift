@@ -76,6 +76,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     hasDictationKey = keyboardContext.isDoubaoStyleEnabled
     viewWillSetupKeyboard()
     viewWillSyncWithContext()
+    refreshAIPolishButtons()
     refreshPasteboardHintOnAppear()
 
     // fix: 屏幕边缘按键触摸延迟
@@ -116,6 +117,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     rebuildKeyboardIfReturnKeyTypeChanged()
     lastDoubaoHasText = nil
     refreshDoubaoReturnKeySoon()
+    refreshAIPolishButtons()
     // 3.2.22: 键盘刚弹出时按光标前文播种九键下文预测（无前文则无预测）
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
     // 3.2.35: 英文布局同样按光标前文播种补全/下一个词预测（句首/空格后）。
@@ -666,6 +668,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 3.2.39: 光标移动后的前文只作基线，不触发学习。
     keyboardContext.englishSuggestionStore.primeLearningContext(textDocumentProxy.documentContextBeforeInput)
     refreshDoubaoReturnKeySoon()
+    refreshAIPolishButtons()
+    // 3.2.44: 分段取文等待 adjustTextPosition 后的 selectionDidChange 回调
+    AIPolishCoordinator.shared.notifySelectionDidChange()
     // 3.2.22: 光标落到新位置后，按新位置的前文重播种九键下文预测
     rimeContext.seedPredictionsFromDocumentContext(textDocumentProxy.documentContextBeforeInput)
   }
@@ -702,6 +707,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 换了输入框（returnKeyType 变了）时刷新回车键
     rebuildKeyboardIfReturnKeyTypeChanged()
     refreshDoubaoReturnKeySoon()
+    refreshAIPolishButtons()
 
     // 3.2.18: 英文联想按最新文本重算
     refreshEnglishSuggestions()

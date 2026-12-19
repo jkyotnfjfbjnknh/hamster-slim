@@ -233,6 +233,7 @@ jobs:
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testLocalDeployNotCurrentWithoutBundledData' \
             '-only-testing:HamsterKitTests/DictUpdateTest' \
             '-only-testing:HamsterKitTests/KeyboardEnabledCheckTest' \
+            '-only-testing:HamsterKitTests/AIPolishRulesTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify unit tests actually ran and passed
@@ -257,7 +258,13 @@ jobs:
                       'DictUpdateTest/testSuccessfulStage', 'DictUpdateTest/testHashMismatchRejected',
                       'DictUpdateTest/testInstallOverlayAndRollback',
                       'KeyboardEnabledCheckTest/testIsEnabledTeamSuffixedModeID',
-                      'KeyboardEnabledCheckTest/testInstalledKeyboardBundleIDReadsRewrittenAppex'}
+                      'KeyboardEnabledCheckTest/testInstalledKeyboardBundleIDReadsRewrittenAppex',
+                      'AIPolishRulesTest/testValidatedHTTPSURLTrimsAndAcceptsHTTPS',
+                      'AIPolishRulesTest/testValidatedHTTPSURLRejectsNonHTTPSAndInvalidHost',
+                      'AIPolishRulesTest/testVisibleCharacterCountIgnoresWhitespaceAndNewlines',
+                      'AIPolishRulesTest/testEnabledRequiresFullAccessURLTextThresholdAndIdle',
+                      'AIPolishRulesTest/testRequestBodyAndResultParsing',
+                      'AIPolishRulesTest/testHTTPStatusAndBasicErrorMessageMapping'}
           passed = set()
           def visit(node):
               if isinstance(node, dict):
@@ -695,9 +702,25 @@ jobs:
               sys.exit('Burned dict endpoint string found in a shipped binary')
           if b'api.github.com' in app_bin or b'api.github.com' in kb_bin:
               sys.exit('api.github.com found in a shipped binary')
-          if b'URLSession' in kb_bin:
-              sys.exit('URLSession found in keyboard extension binary')
-          print('Validated network audit: no baked-in endpoint, no api.github.com, extension network-free')
+          # 3.2.43: 键盘扩展新增 AI 润色（唯一联网文件
+          # AIPolish/AIPolishClient.swift，地址由用户在主 App 自填）。
+          # 保留两二进制无内置端点/无 api.github.com；改为源码级断言：
+          # HamsterKeyboardKit/Sources 下 URLSession 只允许出现在
+          # AIPolish/AIPolishClient.swift，且所有 AIPolish 源码无 http(s) 地址字面量。
+          import pathlib, re
+          kb_sources = pathlib.Path('Packages/HamsterKeyboardKit/Sources')
+          allowed = pathlib.PurePosixPath('AIPolish/AIPolishClient.swift')
+          for swift in kb_sources.rglob('*.swift'):
+              text = swift.read_text(errors='ignore')
+              rel = swift.relative_to(kb_sources)
+              if 'URLSession' in text and rel.as_posix() != allowed.as_posix():
+                  sys.exit(f'URLSession found outside {allowed}: {rel}')
+          for swift in pathlib.Path('Packages').glob('**/Sources/**/*.swift'):
+              if 'AIPolish' not in swift.as_posix():
+                  continue
+              if re.search(r'https?://', swift.read_text(errors='ignore')):
+                  sys.exit(f'http(s) URL literal found in AIPolish source: {swift}')
+          print('Validated network audit: no baked-in endpoint, no api.github.com, URLSession only in AIPolishClient.swift, AIPolish sources address-free')
           PY
 
       - name: Upload CI artifacts

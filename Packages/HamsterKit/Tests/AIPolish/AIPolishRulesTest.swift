@@ -1,0 +1,144 @@
+//
+//  AIPolishRulesTest.swift
+//  HamsterKitTests
+//
+//  AI 润色纯逻辑单测（3.2.43）：地址校验、可见字符计数与阈值、
+//  启用判定、协议解析、基础错误映射。CI 运行；本机不整包 swift test。
+//
+
+import Foundation
+import XCTest
+
+@testable import HamsterKit
+
+final class AIPolishRulesTest: XCTestCase {
+  func testValidatedHTTPSURLTrimsAndAcceptsHTTPS() throws {
+    let url = try AIPolishRules.validatedHTTPSURL("  https://example.com/polish \n")
+    XCTAssertEqual(url.scheme?.lowercased(), "https")
+    XCTAssertEqual(url.host, "example.com")
+  }
+
+  func testValidatedHTTPSURLRejectsNonHTTPSAndInvalidHost() {
+    XCTAssertThrowsError(try AIPolishRules.validatedHTTPSURL("http://example.com/polish")) { error in
+      XCTAssertEqual(error as? AIPolishError, .httpsRequired)
+    }
+    XCTAssertThrowsError(try AIPolishRules.validatedHTTPSURL("https://")) { error in
+      XCTAssertEqual(error as? AIPolishError, .invalidAddress)
+    }
+    XCTAssertThrowsError(try AIPolishRules.validatedHTTPSURL("not a url")) { error in
+      XCTAssertEqual(error as? AIPolishError, .invalidAddress)
+    }
+  }
+
+  func testVisibleCharacterCountIgnoresWhitespaceAndNewlines() {
+    XCTAssertEqual(AIPolishRules.visibleCharacterCount("  \n\t\r "), 0)
+    XCTAssertEqual(AIPolishRules.visibleCharacterCount("你好世界"), 4)
+    XCTAssertEqual(AIPolishRules.visibleCharacterCount("hello world"), 10)
+    XCTAssertEqual(AIPolishRules.visibleCharacterCount("hello world!"), 11)
+    XCTAssertEqual(AIPolishRules.visibleCharacterCount("中文 English 123"), 12)
+  }
+
+  func testEnabledRequiresFullAccessURLTextThresholdAndIdle() {
+    let url = URL(string: "https://example.com/polish")!
+    XCTAssertTrue(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: url,
+      text: "hello world!",
+      isBusy: false))
+    XCTAssertFalse(AIPolishRules.isEnabled(
+      hasFullAccess: false,
+      workerURL: url,
+      text: "hello world!",
+      isBusy: false))
+    XCTAssertFalse(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: nil,
+      text: "hello world!",
+      isBusy: false))
+    XCTAssertFalse(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: url,
+      text: "hello worl", // 10 个可见字符，不满足 > 10
+      isBusy: false))
+    XCTAssertFalse(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: url,
+      text: "hello world!",
+      isBusy: true))
+    XCTAssertFalse(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: url,
+      text: nil,
+      isBusy: false))
+  }
+
+  func testRequestBodyAndResultParsing() throws {
+    let body = try AIPolishRules.makeRequestBody(text: "你好\n世界")
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    XCTAssertEqual(object["text"] as? String, "你好\n世界")
+
+    let valid = try JSONSerialization.data(withJSONObject: ["result": "润色后的文字"])
+    XCTAssertEqual(try AIPolishRules.parseResult(from: valid), "润色后的文字")
+
+    let missing = try JSONSerialization.data(withJSONObject: ["text": "no result"])
+    XCTAssertThrowsError(try AIPolishRules.parseResult(from: missing)) { error in
+      XCTAssertEqual(error as? AIPolishError, .badResponse)
+    }
+    let empty = try JSONSerialization.data(withJSONObject: ["result": ""])
+    XCTAssertThrowsError(try AIPolishRules.parseResult(from: empty)) { error in
+      XCTAssertEqual(error as? AIPolishError, .badResponse)
+    }
+    XCTAssertThrowsError(try AIPolishRules.parseResult(from: Data("not json".utf8))) { error in
+      XCTAssertEqual(error as? AIPolishError, .badResponse)
+    }
+  }
+
+  func testSelectionStrategyLimitAndReplaceConsistency() {
+    XCTAssertEqual(AIPolishRules.chooseSource(selectedText: "hello world!"), .selection)
+    XCTAssertEqual(AIPolishRules.chooseSource(selectedText: nil), .fullText)
+    XCTAssertEqual(AIPolishRules.chooseSource(selectedText: ""), .fullText)
+    XCTAssertEqual(AIPolishRules.gateText(selectedText: "hi", fullText: "hello world!"), "hi")
+    XCTAssertEqual(AIPolishRules.gateText(selectedText: nil, fullText: "hello world!"), "hello world!")
+    XCTAssertEqual(AIPolishRules.gateText(selectedText: "", fullText: "hello world!"), "hello world!")
+
+    XCTAssertTrue(AIPolishRules.isSelectionWithinLimit(String(repeating: "a", count: 2000)))
+    XCTAssertFalse(AIPolishRules.isSelectionWithinLimit(String(repeating: "a", count: 2001)))
+    XCTAssertTrue(AIPolishRules.canReplaceSelection(original: "原文", currentSelection: "原文"))
+    XCTAssertFalse(AIPolishRules.canReplaceSelection(original: "原文", currentSelection: "改文"))
+    XCTAssertFalse(AIPolishRules.canReplaceSelection(original: "原文", currentSelection: nil))
+    XCTAssertFalse(AIPolishRules.canReplaceSelection(original: "原文", currentSelection: ""))
+    XCTAssertEqual(AIPolishRules.textChangedMessage, "文本已变化，未替换")
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.selectionTooLong).contains("2000"))
+
+    let url = URL(string: "https://example.com/polish")!
+    XCTAssertTrue(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: url,
+      text: AIPolishRules.gateText(selectedText: "hello world!", fullText: "x"),
+      isBusy: false))
+    XCTAssertFalse(AIPolishRules.isEnabled(
+      hasFullAccess: true,
+      workerURL: url,
+      text: AIPolishRules.gateText(selectedText: "hello worl!", fullText: "hello world! long full text"),
+      isBusy: false))
+  }
+
+  func testHTTPStatusAndBasicErrorMessageMapping() {
+    XCTAssertNil(AIPolishRules.error(forHTTPStatus: 200))
+    XCTAssertEqual(AIPolishRules.error(forHTTPStatus: 401), .unauthorized)
+    XCTAssertEqual(AIPolishRules.error(forHTTPStatus: 403), .unauthorized)
+    XCTAssertEqual(AIPolishRules.error(forHTTPStatus: 429), .rateLimited)
+    XCTAssertEqual(AIPolishRules.error(forHTTPStatus: 503), .server(503))
+    XCTAssertEqual(AIPolishRules.error(forHTTPStatus: 418), .badResponse)
+
+    for error: AIPolishError in [
+      .notConfigured, .invalidAddress, .httpsRequired, .notEnoughText, .selectionTooLong, .busy,
+      .timeout, .network, .rateLimited, .unauthorized, .server(500),
+      .badResponse, .cancelled,
+    ] {
+      XCTAssertFalse(AIPolishRules.message(for: error).isEmpty)
+    }
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.timeout).contains("超时"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.rateLimited).contains("频繁"))
+  }
+}

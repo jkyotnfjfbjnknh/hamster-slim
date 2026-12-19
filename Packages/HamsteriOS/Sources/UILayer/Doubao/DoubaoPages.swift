@@ -29,6 +29,7 @@ enum DoubaoPages {
     case .pasteboardHint: return DoubaoPasteboardHintViewController()
     case .debugOptions: return DoubaoDebugOptionsViewController()
     case .dictUpdate: return DoubaoDictUpdateViewController()
+    case .aiPolish: return DoubaoAIPolishViewController()
     default: return nil
     }
   }

@@ -1,0 +1,415 @@
+//
+//  KeyboardInputViewController+AIPolish.swift
+//  HamsterKeyboardKit
+//
+//  AI 润色最小闭环（3.2.43）+ 分段取文（3.2.44）+ 选中润色（3.2.45）：
+//  门禁 → 有选区只润选区（不走分段取文、不移动光标）/ 无选区向左
+//  分段取文 → 请求 → 结果面板 → 替换/取消/重新润色。
+//  完整小步双确认恢复与失败映射留待第5步。
+//
+
+import Foundation
+import HamsterKit
+import UIKit
+
+/// 键盘扩展内 AI 润色的运行状态（面板与请求在途状态放协调器，不放在视图里）。
+final class AIPolishCoordinator {
+  static let shared = AIPolishCoordinator()
+
+  var isBusy = false
+  var originalText: String?
+  var resultText: String?
+  /// 本次润色来源：选区路径替换时绝不回退全文。
+  var source: AIPolishSource = .fullText
+  var task: Task<Void, Never>?
+  weak var panel: AIPolishPanelView?
+
+  /// 光标/选区变化版本号：分段取文等待 selectionDidChange 回调，
+  /// 轮询兜底同时查版本号与快照变化。
+  var selectionChangeVersion = 0
+
+  func notifySelectionDidChange() {
+    selectionChangeVersion &+= 1
+  }
+}
+
+extension KeyboardInputViewController {
+  // MARK: - 门禁与取文
+
+  /// 取文口径（3.2.45）：有非空选区用 selectedText，否则用 documentContextBeforeInput 可见段；
+  /// 可见字符门禁对选区同样生效。
+  func currentAIPolishCaptureText() -> String {
+    AIPolishRules.gateText(
+      selectedText: textDocumentProxy.selectedText,
+      fullText: textDocumentProxy.documentContextBeforeInput)
+  }
+
+  func isAIPolishAvailableNow() -> Bool {
+    AIPolishRules.isEnabled(
+      hasFullAccess: hasFullAccess,
+      workerURL: AIPolishStore.workerURL,
+      text: currentAIPolishCaptureText(),
+      isBusy: AIPolishCoordinator.shared.isBusy)
+  }
+
+  /// 刷新所有 AI 键样式（可用状态随完全访问/地址/文本/空闲变化）。
+  func refreshAIPolishButtons() {
+    keyboardContext.hasFullAccess = hasFullAccess
+    func walk(_ view: UIView) {
+      if let button = view as? KeyboardButton {
+        if button.item.action == .aiPolish { button.refreshButtonStyle() }
+        return
+      }
+      view.subviews.forEach(walk)
+    }
+    walk(view)
+  }
+
+  // MARK: - 点击入口
+
+  /// AI 键释放动作。不可用时直接忽略：不弹错、不出网（灰色双层拦截）。
+  func handleAIPolishTap() {
+    guard isAIPolishAvailableNow() else { return }
+    let coordinator = AIPolishCoordinator.shared
+    guard !coordinator.isBusy else { return }
+    guard let url = AIPolishStore.workerURL else { return }
+
+    let selected = textDocumentProxy.selectedText
+    switch AIPolishRules.chooseSource(selectedText: selected) {
+    case .selection:
+      guard let selected, !selected.isEmpty else { return }
+      // 选区超 2000 字明确拒绝，不截断、不出网。
+      guard AIPolishRules.isSelectionWithinLimit(selected) else {
+        coordinator.originalText = nil
+        coordinator.resultText = nil
+        coordinator.source = .fullText
+        presentAIPolishPanel()
+        coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.selectionTooLong))
+        refreshAIPolishButtons()
+        return
+      }
+      startAIPolishRequest(text: selected, workerURL: url, source: .selection)
+    case .fullText:
+      startAIPolishFullTextRequest(workerURL: url)
+    }
+  }
+
+  /// 全文路径（3.2.44）：无选区时沿用分段取文后请求。
+  private func startAIPolishFullTextRequest(workerURL: URL) {
+    let coordinator = AIPolishCoordinator.shared
+    coordinator.task?.cancel()
+    coordinator.isBusy = true
+    coordinator.source = .fullText
+    coordinator.originalText = nil
+    coordinator.resultText = nil
+    presentAIPolishPanel()
+    coordinator.panel?.showLoading()
+    refreshAIPolishButtons()
+
+    coordinator.task = Task { [weak self] in
+      do {
+        guard let self else { return }
+        let text = try await self.captureAIPolishText()
+        guard AIPolishRules.visibleCharacterCount(text) > AIPolishRules.minimumVisibleCharacters else {
+          throw AIPolishError.notEnoughText
+        }
+        guard text.count <= AIPolishCaptureState.maxCharacters else {
+          throw AIPolishTextCaptureError.incomplete
+        }
+        await MainActor.run {
+          AIPolishCoordinator.shared.originalText = text
+        }
+        let result = try await AIPolishClient.polish(text: text, workerURL: workerURL)
+        await MainActor.run {
+          self.finishAIPolishSuccess(result)
+        }
+      } catch {
+        await MainActor.run {
+          self?.finishAIPolishFailure(error)
+        }
+      }
+    }
+  }
+
+  // MARK: - 分段取文（3.2.44）
+
+  /// 无选区时向左分段取文：每步 adjustTextPosition(-N) 后等
+  /// selectionDidChange 回调 + 轮询兜底，按真实位移拼接；取不全抛错。
+  @MainActor
+  func captureAIPolishText() async throws -> String {
+    let proxy = textDocumentProxy
+    let initialBefore = proxy.documentContextBeforeInput ?? ""
+    let initialAfter = proxy.documentContextAfterInput ?? ""
+    var state = AIPolishCaptureState(before: initialBefore, after: initialAfter)
+    let totalDeadline = Date().addingTimeInterval(AIPolishCaptureState.totalTimeout)
+    var failure: AIPolishTextCaptureError?
+
+    while state.shouldContinue {
+      if Task.isCancelled {
+        failure = .cancelled
+        break
+      }
+      if Date() >= totalDeadline {
+        failure = .timeout
+        break
+      }
+      let coordinator = AIPolishCoordinator.shared
+      let version = coordinator.selectionChangeVersion
+      let oldBefore = state.lastBefore
+      let oldAfter = state.lastAfter
+      let remainingChars = AIPolishCaptureState.maxCharacters - state.capturedText.count
+      let requested = min(AIPolishCaptureState.stepOffset, max(1, remainingChars))
+
+      proxy.adjustTextPosition(byCharacterOffset: -requested)
+      let changed = await waitForAIPolishSelectionChange(
+        since: version,
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        stepTimeout: AIPolishCaptureState.stepTimeout,
+        totalDeadline: totalDeadline)
+      if !changed {
+        failure = .timeout
+        break
+      }
+
+      let newBefore = proxy.documentContextBeforeInput ?? ""
+      let newAfter = proxy.documentContextAfterInput ?? ""
+      let outcome = state.applyStep(
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requestedLeftOffset: requested)
+      switch outcome {
+      case .advanced:
+        break
+      case .noMovement:
+        failure = .incomplete
+      case .inconsistent:
+        failure = .inconsistent
+      }
+      if failure != nil { break }
+    }
+
+    if failure == nil {
+      if state.stoppedByStepLimit || state.stoppedByCharacterLimit {
+        failure = .incomplete
+      } else if !state.isComplete {
+        failure = .incomplete
+      } else if state.capturedText.count > AIPolishCaptureState.maxCharacters {
+        failure = .incomplete
+      }
+    }
+
+    // 本步只做基本回移；完整小步双确认恢复在第5步。
+    await restoreAIPolishCursorRight(by: state.totalMoved)
+
+    if let failure { throw failure }
+    return state.capturedText
+  }
+
+  /// 等 selectionDidChange 回调（版本号变化），并轮询快照变化兜底；
+  /// 单步超时 + 总超时都设限，避免异步宿主卡死。
+  @MainActor
+  func waitForAIPolishSelectionChange(
+    since version: Int,
+    oldBefore: String,
+    oldAfter: String,
+    stepTimeout: TimeInterval,
+    totalDeadline: Date
+  ) async -> Bool {
+    let coordinator = AIPolishCoordinator.shared
+    let stepDeadline = Date().addingTimeInterval(stepTimeout)
+    while Date() < stepDeadline, Date() < totalDeadline {
+      if Task.isCancelled { return false }
+      if coordinator.selectionChangeVersion != version { return true }
+      let before = textDocumentProxy.documentContextBeforeInput ?? ""
+      let after = textDocumentProxy.documentContextAfterInput ?? ""
+      if before != oldBefore || after != oldAfter { return true }
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    return false
+  }
+
+  /// 基本回移光标：按真实右移量扣减，最多 256 步；失败不修改正文。
+  @MainActor
+  func restoreAIPolishCursorRight(by moved: Int) async {
+    guard moved > 0 else { return }
+    let proxy = textDocumentProxy
+    var remaining = moved
+    var iterations = 0
+    let totalDeadline = Date().addingTimeInterval(AIPolishCaptureState.totalTimeout)
+    while remaining > 0,
+          iterations < AIPolishCaptureState.maxSteps,
+          Date() < totalDeadline {
+      iterations += 1
+      let coordinator = AIPolishCoordinator.shared
+      let version = coordinator.selectionChangeVersion
+      let oldBefore = proxy.documentContextBeforeInput ?? ""
+      let oldAfter = proxy.documentContextAfterInput ?? ""
+      let chunk = min(remaining, AIPolishCaptureState.stepOffset)
+
+      proxy.adjustTextPosition(byCharacterOffset: chunk)
+      let changed = await waitForAIPolishSelectionChange(
+        since: version,
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        stepTimeout: AIPolishCaptureState.stepTimeout,
+        totalDeadline: totalDeadline)
+      if !changed { break }
+
+      let newBefore = proxy.documentContextBeforeInput ?? ""
+      let newAfter = proxy.documentContextAfterInput ?? ""
+      let real = AIPolishCaptureState.realRightDisplacement(
+        oldBefore: oldBefore,
+        oldAfter: oldAfter,
+        newBefore: newBefore,
+        newAfter: newAfter,
+        requestedRightOffset: chunk)
+      if real <= 0 { break }
+      remaining -= real
+    }
+  }
+
+  // MARK: - 面板与请求
+
+  private var aiPolishRootView: KeyboardRootView? {
+    view.subviews.first { $0 is KeyboardRootView } as? KeyboardRootView
+  }
+
+  private func presentAIPolishPanel() {
+    guard let root = aiPolishRootView else { return }
+    let coordinator = AIPolishCoordinator.shared
+    let panel = coordinator.panel ?? AIPolishPanelView()
+    panel.onCancel = { [weak self] in self?.cancelAIPolish() }
+    panel.onRetry = { [weak self] in self?.retryAIPolish() }
+    panel.onReplace = { [weak self] in self?.replaceWithAIPolishResult() }
+    coordinator.panel = panel
+    root.showAIPolishPanel(panel)
+  }
+
+  private func dismissAIPolishPanel() {
+    AIPolishCoordinator.shared.panel?.removeFromSuperview()
+    AIPolishCoordinator.shared.panel = nil
+    aiPolishRootView?.hideAIPolishPanel()
+  }
+
+  /// 直接请求原文（选区路径与重新润色共用）；选区路径不调分段取文、不移动光标。
+  private func startAIPolishRequest(text: String, workerURL: URL, source: AIPolishSource) {
+    let coordinator = AIPolishCoordinator.shared
+    coordinator.task?.cancel()
+    coordinator.isBusy = true
+    coordinator.source = source
+    coordinator.originalText = text
+    coordinator.resultText = nil
+    presentAIPolishPanel()
+    coordinator.panel?.showLoading()
+    refreshAIPolishButtons()
+
+    coordinator.task = Task { [weak self] in
+      do {
+        let result = try await AIPolishClient.polish(text: text, workerURL: workerURL)
+        await MainActor.run {
+          self?.finishAIPolishSuccess(result)
+        }
+      } catch {
+        await MainActor.run {
+          self?.finishAIPolishFailure(error)
+        }
+      }
+    }
+  }
+
+  private func finishAIPolishSuccess(_ result: String) {
+    let coordinator = AIPolishCoordinator.shared
+    guard coordinator.isBusy else { return }
+    coordinator.isBusy = false
+    coordinator.resultText = result
+    coordinator.panel?.showResult(result)
+    refreshAIPolishButtons()
+  }
+
+  private func finishAIPolishFailure(_ error: Error) {
+    let coordinator = AIPolishCoordinator.shared
+    guard coordinator.isBusy else { return }
+    coordinator.isBusy = false
+    if let aiError = error as? AIPolishError, aiError == .cancelled {
+      refreshAIPolishButtons()
+      return
+    }
+    if let captureError = error as? AIPolishTextCaptureError {
+      if captureError == .cancelled {
+        refreshAIPolishButtons()
+        return
+      }
+      coordinator.panel?.showError(captureError.message)
+      refreshAIPolishButtons()
+      return
+    }
+    coordinator.panel?.showError(AIPolishRules.message(for: error))
+    refreshAIPolishButtons()
+  }
+
+  // MARK: - 面板按钮
+
+  /// 取消：关闭面板、取消在途请求、不改正文。
+  func cancelAIPolish() {
+    let coordinator = AIPolishCoordinator.shared
+    coordinator.task?.cancel()
+    coordinator.task = nil
+    coordinator.isBusy = false
+    coordinator.originalText = nil
+    coordinator.resultText = nil
+    coordinator.source = .fullText
+    dismissAIPolishPanel()
+    refreshAIPolishButtons()
+  }
+
+  /// 重新润色：重发同一份捕获原文（选区路径重发同一选区原文），不重新取文。
+  func retryAIPolish() {
+    let coordinator = AIPolishCoordinator.shared
+    guard !coordinator.isBusy, let original = coordinator.originalText else { return }
+    guard let url = AIPolishStore.workerURL else {
+      coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.invalidAddress))
+      return
+    }
+    if coordinator.source == .selection,
+       !AIPolishRules.isSelectionWithinLimit(original) {
+      coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.selectionTooLong))
+      return
+    }
+    startAIPolishRequest(text: original, workerURL: url, source: coordinator.source)
+  }
+
+  /// 替换：替换前重读当前文本与发送原文全等才替换；不一致放弃并提示，不破坏正文。
+  /// 选区路径绝不回退全文。
+  func replaceWithAIPolishResult() {
+    let coordinator = AIPolishCoordinator.shared
+    guard let original = coordinator.originalText, let result = coordinator.resultText else { return }
+    let proxy = textDocumentProxy
+
+    switch coordinator.source {
+    case .selection:
+      guard AIPolishRules.canReplaceSelection(
+        original: original,
+        currentSelection: proxy.selectedText)
+      else {
+        coordinator.panel?.showError(AIPolishRules.textChangedMessage)
+        return
+      }
+      proxy.insertText(result)
+    case .fullText:
+      let before = proxy.documentContextBeforeInput ?? ""
+      guard before == original else {
+        coordinator.panel?.showError(AIPolishRules.textChangedMessage)
+        return
+      }
+      deleteBackward(times: original.count)
+      insertText(result)
+    }
+
+    coordinator.originalText = nil
+    coordinator.resultText = nil
+    coordinator.source = .fullText
+    dismissAIPolishPanel()
+    refreshAIPolishButtons()
+  }
+}
