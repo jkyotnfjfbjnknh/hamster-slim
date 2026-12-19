@@ -110,6 +110,20 @@ final class AIPolishRulesTest: XCTestCase {
     XCTAssertEqual(AIPolishRules.textChangedMessage, "文本已变化，未替换")
     XCTAssertTrue(AIPolishRules.message(for: AIPolishError.selectionTooLong).contains("2000"))
 
+    // 3.2.46: 全文替换校验可见后缀，宿主只给最后一句时不拿全等挡多句。
+    XCTAssertTrue(AIPolishRules.canReplaceFullText(
+      original: "前一句。最后一句。", visibleBefore: "前一句。最后一句。"))
+    XCTAssertTrue(AIPolishRules.canReplaceFullText(
+      original: "前一句。最后一句。", visibleBefore: "最后一句。"))
+    XCTAssertFalse(AIPolishRules.canReplaceFullText(
+      original: "前一句。最后一句。", visibleBefore: "前一句。"))
+    XCTAssertFalse(AIPolishRules.canReplaceFullText(
+      original: "前一句。最后一句。", visibleBefore: "最后一句。多字"))
+    XCTAssertFalse(AIPolishRules.canReplaceFullText(
+      original: "前一句。最后一句。", visibleBefore: ""))
+    XCTAssertFalse(AIPolishRules.canReplaceFullText(
+      original: "前一句。最后一句。", visibleBefore: nil))
+
     let url = URL(string: "https://example.com/polish")!
     XCTAssertTrue(AIPolishRules.isEnabled(
       hasFullAccess: true,
@@ -140,5 +154,11 @@ final class AIPolishRulesTest: XCTestCase {
     }
     XCTAssertTrue(AIPolishRules.message(for: AIPolishError.timeout).contains("超时"))
     XCTAssertTrue(AIPolishRules.message(for: AIPolishError.rateLimited).contains("频繁"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.rateLimited).contains("额度"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.unauthorized).contains("401"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.server(503)).contains("503"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.network).contains("网络"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.invalidAddress).contains("地址"))
+    XCTAssertTrue(AIPolishRules.message(for: AIPolishError.badResponse).contains("格式"))
   }
 }

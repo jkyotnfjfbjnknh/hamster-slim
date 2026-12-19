@@ -2,9 +2,9 @@
 //  AIPolishRules.swift
 //  HamsterKit
 //
-//  AI 润色纯逻辑规则（3.2.43 / 3.2.45）：地址校验、可见字符计数、阈值、
-//  选区/全文选择策略、2000 字限制、选区替换一致性、
-//  请求/响应协议解析与基础错误映射。只 import Foundation，可在
+//  AI 润色纯逻辑规则（3.2.43 / 3.2.45 / 3.2.46）：地址校验、可见字符计数、
+//  阈值、选区/全文选择策略、2000 字限制、选区与全文替换一致性、
+//  请求/响应协议解析与完整人话错误映射。只 import Foundation，可在
 //  Linux 下抽文件验证；本文件不含任何接口地址。
 //
 
@@ -102,6 +102,14 @@ public enum AIPolishRules {
     return currentSelection == original
   }
 
+  /// 全文替换一致性（3.2.46）：宿主可能只给最后一句，不能拿 before==original
+  /// 全等把多句全文一律挡掉；当前可见前文必须非空、不长于原文，且是捕获原文的后缀。
+  public static func canReplaceFullText(original: String, visibleBefore: String?) -> Bool {
+    guard !original.isEmpty, let visibleBefore, !visibleBefore.isEmpty else { return false }
+    guard visibleBefore.count <= original.count else { return false }
+    return original.hasSuffix(visibleBefore)
+  }
+
   /// AI 键可用判定：完全访问 + 合法 https 地址 + 可见字符 > 10 + 空闲。
   public static func isEnabled(
     hasFullAccess: Bool,
@@ -144,7 +152,7 @@ public enum AIPolishRules {
     }
   }
 
-  /// 基础人话文案（完整映射在后续步骤补齐）。
+  /// 完整人话文案（3.2.46）：额度/频繁、繁忙、超时、鉴权、断网、地址问题、返回格式异常。
   public static func message(for error: AIPolishError) -> String {
     switch error {
     case .notConfigured: return "未填写接口地址，请到主 App「AI 润色」设置"
@@ -155,8 +163,8 @@ public enum AIPolishRules {
     case .busy: return "正在润色中"
     case .timeout: return "请求超时（10 秒），请重试"
     case .network: return "网络连接失败，请检查网络后重试"
-    case .rateLimited: return "请求过于频繁或额度不足，请稍后重试"
-    case .unauthorized: return "接口鉴权失败，请检查接口地址"
+    case .rateLimited: return "请求过于频繁或额度不足（429），请稍后重试"
+    case .unauthorized: return "接口鉴权失败（401/403），请检查接口地址"
     case .server(let code): return "服务器繁忙（\(code)），请稍后重试"
     case .badResponse: return "返回格式异常，请检查接口"
     case .cancelled: return "已取消"

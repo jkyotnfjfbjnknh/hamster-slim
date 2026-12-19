@@ -30,8 +30,14 @@ public enum AIPolishClient {
         throw AIPolishError.timeout
       case .cancelled:
         throw AIPolishError.cancelled
+      case .badURL, .unsupportedURL:
+        throw AIPolishError.invalidAddress
+      case .badServerResponse:
+        throw AIPolishError.badResponse
       case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-           .cannotFindHost, .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed:
+           .cannotFindHost, .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed,
+           .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+           .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
         throw AIPolishError.network
       default:
         throw AIPolishError.network

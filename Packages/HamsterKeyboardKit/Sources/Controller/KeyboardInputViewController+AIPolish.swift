@@ -2,10 +2,11 @@
 //  KeyboardInputViewController+AIPolish.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色最小闭环（3.2.43）+ 分段取文（3.2.44）+ 选中润色（3.2.45）：
-//  门禁 → 有选区只润选区（不走分段取文、不移动光标）/ 无选区向左
-//  分段取文 → 请求 → 结果面板 → 替换/取消/重新润色。
-//  完整小步双确认恢复与失败映射留待第5步。
+//  AI 润色（3.2.43 最小闭环）+ 分段取文（3.2.44）+ 选中润色（3.2.45）+
+//  光标双确认恢复与失败收尾（3.2.46）：门禁 → 有选区只润选区（不走
+//  分段取文、不移动光标）/ 无选区向左分段取文 → 回移光标并 before+after
+//  双确认 → 请求 → 结果面板 → 替换/取消/重新润色。未恢复或校验不过
+//  一律放弃替换，不动正文。
 //
 
 import Foundation
@@ -27,9 +28,24 @@ final class AIPolishCoordinator {
   /// 光标/选区变化版本号：分段取文等待 selectionDidChange 回调，
   /// 轮询兜底同时查版本号与快照变化。
   var selectionChangeVersion = 0
+  /// 请求代号：取消/重试/键盘消失后，旧任务晚到的回调不得覆盖新状态。
+  var requestID = 0
 
   func notifySelectionDidChange() {
     selectionChangeVersion &+= 1
+  }
+
+  func beginRequest() -> Int {
+    requestID &+= 1
+    return requestID
+  }
+
+  func invalidateRequest() {
+    requestID &+= 1
+  }
+
+  func isCurrent(_ id: Int) -> Bool {
+    isBusy && requestID == id
   }
 }
 
@@ -94,10 +110,11 @@ extension KeyboardInputViewController {
     }
   }
 
-  /// 全文路径（3.2.44）：无选区时沿用分段取文后请求。
+  /// 全文路径（3.2.44）：无选区时先分段取文、回移光标并双确认，再请求。
   private func startAIPolishFullTextRequest(workerURL: URL) {
     let coordinator = AIPolishCoordinator.shared
     coordinator.task?.cancel()
+    let requestID = coordinator.beginRequest()
     coordinator.isBusy = true
     coordinator.source = .fullText
     coordinator.originalText = nil
@@ -116,25 +133,32 @@ extension KeyboardInputViewController {
         guard text.count <= AIPolishCaptureState.maxCharacters else {
           throw AIPolishTextCaptureError.incomplete
         }
-        await MainActor.run {
-          AIPolishCoordinator.shared.originalText = text
+        if Task.isCancelled { throw AIPolishError.cancelled }
+        let stillCurrent = await MainActor.run { () -> Bool in
+          let current = AIPolishCoordinator.shared
+          guard current.isCurrent(requestID) else { return false }
+          current.originalText = text
+          return true
         }
+        guard stillCurrent else { return }
         let result = try await AIPolishClient.polish(text: text, workerURL: workerURL)
         await MainActor.run {
-          self.finishAIPolishSuccess(result)
+          self.finishAIPolishSuccess(result, requestID: requestID)
         }
       } catch {
         await MainActor.run {
-          self?.finishAIPolishFailure(error)
+          self?.finishAIPolishFailure(error, requestID: requestID)
         }
       }
     }
   }
 
-  // MARK: - 分段取文（3.2.44）
+  // MARK: - 分段取文（3.2.44）与光标恢复（3.2.46）
 
   /// 无选区时向左分段取文：每步 adjustTextPosition(-N) 后等
-  /// selectionDidChange 回调 + 轮询兜底，按真实位移拼接；取不全抛错。
+  /// selectionDidChange 回调 + 轮询兜底，按真实位移拼接；结束时无论成败
+  /// 都先回移光标并做 before+after 双确认。取不全或恢复失败均抛错，
+  /// 绝不拿残缺文本或错位光标去润色/替换。
   @MainActor
   func captureAIPolishText() async throws -> String {
     let proxy = textDocumentProxy
@@ -142,15 +166,15 @@ extension KeyboardInputViewController {
     let initialAfter = proxy.documentContextAfterInput ?? ""
     var state = AIPolishCaptureState(before: initialBefore, after: initialAfter)
     let totalDeadline = Date().addingTimeInterval(AIPolishCaptureState.totalTimeout)
-    var failure: AIPolishTextCaptureError?
+    var failure: Error?
 
     while state.shouldContinue {
       if Task.isCancelled {
-        failure = .cancelled
+        failure = AIPolishTextCaptureError.cancelled
         break
       }
       if Date() >= totalDeadline {
-        failure = .timeout
+        failure = AIPolishTextCaptureError.timeout
         break
       }
       let coordinator = AIPolishCoordinator.shared
@@ -168,7 +192,7 @@ extension KeyboardInputViewController {
         stepTimeout: AIPolishCaptureState.stepTimeout,
         totalDeadline: totalDeadline)
       if !changed {
-        failure = .timeout
+        failure = Task.isCancelled ? AIPolishTextCaptureError.cancelled : AIPolishTextCaptureError.timeout
         break
       }
 
@@ -182,91 +206,130 @@ extension KeyboardInputViewController {
       case .advanced:
         break
       case .noMovement:
-        failure = .incomplete
+        failure = AIPolishTextCaptureError.incomplete
       case .inconsistent:
-        failure = .inconsistent
+        failure = AIPolishTextCaptureError.inconsistent
       }
       if failure != nil { break }
     }
 
     if failure == nil {
       if state.stoppedByStepLimit || state.stoppedByCharacterLimit {
-        failure = .incomplete
+        failure = AIPolishTextCaptureError.incomplete
       } else if !state.isComplete {
-        failure = .incomplete
+        failure = AIPolishTextCaptureError.incomplete
       } else if state.capturedText.count > AIPolishCaptureState.maxCharacters {
-        failure = .incomplete
+        failure = AIPolishTextCaptureError.incomplete
       }
     }
 
-    // 本步只做基本回移；完整小步双确认恢复在第5步。
-    await restoreAIPolishCursorRight(by: state.totalMoved)
+    // 3.2.46: 完整回移：小步 + 每步确认真实位移 + 最终 before/after 双确认。
+    let restoreError = await restoreAIPolishCursorRight(
+      by: state.totalMoved,
+      originalBefore: initialBefore,
+      originalAfter: initialAfter)
+    if let restoreError {
+      throw restoreError
+    }
 
     if let failure { throw failure }
     return state.capturedText
   }
 
   /// 等 selectionDidChange 回调（版本号变化），并轮询快照变化兜底；
-  /// 单步超时 + 总超时都设限，避免异步宿主卡死。
+  /// 单步超时 + 总超时都设限，避免异步宿主卡死。恢复光标时即使任务被
+  /// 取消也要尝试走完（ignoreCancellation = true），避免把光标留在左边。
   @MainActor
   func waitForAIPolishSelectionChange(
     since version: Int,
     oldBefore: String,
     oldAfter: String,
     stepTimeout: TimeInterval,
-    totalDeadline: Date
+    totalDeadline: Date,
+    ignoreCancellation: Bool = false
   ) async -> Bool {
     let coordinator = AIPolishCoordinator.shared
     let stepDeadline = Date().addingTimeInterval(stepTimeout)
     while Date() < stepDeadline, Date() < totalDeadline {
-      if Task.isCancelled { return false }
+      if !ignoreCancellation, Task.isCancelled { return false }
       if coordinator.selectionChangeVersion != version { return true }
       let before = textDocumentProxy.documentContextBeforeInput ?? ""
       let after = textDocumentProxy.documentContextAfterInput ?? ""
       if before != oldBefore || after != oldAfter { return true }
-      try? await Task.sleep(nanoseconds: 20_000_000)
+      if ignoreCancellation {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            continuation.resume()
+          }
+        }
+      } else {
+        try? await Task.sleep(nanoseconds: 20_000_000)
+      }
     }
     return false
   }
 
-  /// 基本回移光标：按真实右移量扣减，最多 256 步；失败不修改正文。
+  /// 小步回移光标：每步等回调/轮询确认真实位移，最终与取文前记录的
+  /// before+after 双确认。返回 nil 表示已恢复；否则返回具体错误，调用方
+  /// 必须放弃后续替换、不动正文。
   @MainActor
-  func restoreAIPolishCursorRight(by moved: Int) async {
-    guard moved > 0 else { return }
+  func restoreAIPolishCursorRight(
+    by moved: Int,
+    originalBefore: String,
+    originalAfter: String
+  ) async -> AIPolishCursorRestoreError? {
     let proxy = textDocumentProxy
-    var remaining = moved
-    var iterations = 0
+    let currentBefore = proxy.documentContextBeforeInput ?? ""
+    let currentAfter = proxy.documentContextAfterInput ?? ""
+    var state = AIPolishCursorRestoreState(
+      originalBefore: originalBefore,
+      originalAfter: originalAfter,
+      moved: moved,
+      currentBefore: currentBefore,
+      currentAfter: currentAfter)
+    if moved <= 0 {
+      return state.confirmationError(currentBefore: currentBefore, currentAfter: currentAfter)
+    }
+
     let totalDeadline = Date().addingTimeInterval(AIPolishCaptureState.totalTimeout)
-    while remaining > 0,
-          iterations < AIPolishCaptureState.maxSteps,
-          Date() < totalDeadline {
-      iterations += 1
+    while state.shouldContinue {
+      if Date() >= totalDeadline { return .timeout }
       let coordinator = AIPolishCoordinator.shared
       let version = coordinator.selectionChangeVersion
-      let oldBefore = proxy.documentContextBeforeInput ?? ""
-      let oldAfter = proxy.documentContextAfterInput ?? ""
-      let chunk = min(remaining, AIPolishCaptureState.stepOffset)
+      let oldBefore = state.lastBefore
+      let oldAfter = state.lastAfter
+      let requested = state.nextRequestedOffset
 
-      proxy.adjustTextPosition(byCharacterOffset: chunk)
+      proxy.adjustTextPosition(byCharacterOffset: requested)
       let changed = await waitForAIPolishSelectionChange(
         since: version,
         oldBefore: oldBefore,
         oldAfter: oldAfter,
         stepTimeout: AIPolishCaptureState.stepTimeout,
-        totalDeadline: totalDeadline)
-      if !changed { break }
+        totalDeadline: totalDeadline,
+        ignoreCancellation: true)
+      if !changed { return .stuck }
 
       let newBefore = proxy.documentContextBeforeInput ?? ""
       let newAfter = proxy.documentContextAfterInput ?? ""
-      let real = AIPolishCaptureState.realRightDisplacement(
-        oldBefore: oldBefore,
-        oldAfter: oldAfter,
+      let outcome = state.applyStep(
         newBefore: newBefore,
         newAfter: newAfter,
-        requestedRightOffset: chunk)
-      if real <= 0 { break }
-      remaining -= real
+        requestedRightOffset: requested)
+      switch outcome {
+      case .advanced:
+        break
+      case .noMovement:
+        return state.failure ?? .stuck
+      case .inconsistent:
+        return state.failure ?? .inconsistent
+      }
     }
+
+    if let failure = state.failure { return failure }
+    let finalBefore = proxy.documentContextBeforeInput ?? ""
+    let finalAfter = proxy.documentContextAfterInput ?? ""
+    return state.confirmationError(currentBefore: finalBefore, currentAfter: finalAfter)
   }
 
   // MARK: - 面板与请求
@@ -296,6 +359,7 @@ extension KeyboardInputViewController {
   private func startAIPolishRequest(text: String, workerURL: URL, source: AIPolishSource) {
     let coordinator = AIPolishCoordinator.shared
     coordinator.task?.cancel()
+    let requestID = coordinator.beginRequest()
     coordinator.isBusy = true
     coordinator.source = source
     coordinator.originalText = text
@@ -306,38 +370,44 @@ extension KeyboardInputViewController {
 
     coordinator.task = Task { [weak self] in
       do {
+        if Task.isCancelled { throw AIPolishError.cancelled }
         let result = try await AIPolishClient.polish(text: text, workerURL: workerURL)
         await MainActor.run {
-          self?.finishAIPolishSuccess(result)
+          self?.finishAIPolishSuccess(result, requestID: requestID)
         }
       } catch {
         await MainActor.run {
-          self?.finishAIPolishFailure(error)
+          self?.finishAIPolishFailure(error, requestID: requestID)
         }
       }
     }
   }
 
-  private func finishAIPolishSuccess(_ result: String) {
+  private func finishAIPolishSuccess(_ result: String, requestID: Int) {
     let coordinator = AIPolishCoordinator.shared
-    guard coordinator.isBusy else { return }
+    guard coordinator.isCurrent(requestID) else { return }
     coordinator.isBusy = false
     coordinator.resultText = result
     coordinator.panel?.showResult(result)
     refreshAIPolishButtons()
   }
 
-  private func finishAIPolishFailure(_ error: Error) {
+  private func finishAIPolishFailure(_ error: Error, requestID: Int) {
     let coordinator = AIPolishCoordinator.shared
-    guard coordinator.isBusy else { return }
+    guard coordinator.isCurrent(requestID) else { return }
     coordinator.isBusy = false
     if let aiError = error as? AIPolishError, aiError == .cancelled {
+      cancelAIPolish()
+      return
+    }
+    if let restoreError = error as? AIPolishCursorRestoreError {
+      coordinator.panel?.showError(restoreError.message)
       refreshAIPolishButtons()
       return
     }
     if let captureError = error as? AIPolishTextCaptureError {
       if captureError == .cancelled {
-        refreshAIPolishButtons()
+        cancelAIPolish()
         return
       }
       coordinator.panel?.showError(captureError.message)
@@ -350,17 +420,27 @@ extension KeyboardInputViewController {
 
   // MARK: - 面板按钮
 
-  /// 取消：关闭面板、取消在途请求、不改正文。
+  /// 取消：关闭面板、取消在途请求、不改正文（若取文任务仍在恢复光标，
+  /// 任务会继续尝试回移并双确认，旧请求代号保证其回调不覆盖新状态）。
   func cancelAIPolish() {
     let coordinator = AIPolishCoordinator.shared
     coordinator.task?.cancel()
     coordinator.task = nil
+    coordinator.invalidateRequest()
     coordinator.isBusy = false
     coordinator.originalText = nil
     coordinator.resultText = nil
     coordinator.source = .fullText
     dismissAIPolishPanel()
     refreshAIPolishButtons()
+  }
+
+  /// 键盘消失/切换时的收尾：有面板或在途请求就取消并清理。
+  func finishAIPolishOnDisappear() {
+    let coordinator = AIPolishCoordinator.shared
+    if coordinator.isBusy || coordinator.panel != nil {
+      cancelAIPolish()
+    }
   }
 
   /// 重新润色：重发同一份捕获原文（选区路径重发同一选区原文），不重新取文。
@@ -379,8 +459,9 @@ extension KeyboardInputViewController {
     startAIPolishRequest(text: original, workerURL: url, source: coordinator.source)
   }
 
-  /// 替换：替换前重读当前文本与发送原文全等才替换；不一致放弃并提示，不破坏正文。
-  /// 选区路径绝不回退全文。
+  /// 替换：选区路径重读选区全等才替换；全文路径在恢复光标后校验可见前文
+  /// 是捕获原文的后缀（宿主只给最后一句也能过，不再用全等挡多句），
+  /// 校验不过放弃不破坏正文；删除次数按捕获原文 Character 数。
   func replaceWithAIPolishResult() {
     let coordinator = AIPolishCoordinator.shared
     guard let original = coordinator.originalText, let result = coordinator.resultText else { return }
@@ -397,13 +478,16 @@ extension KeyboardInputViewController {
       }
       proxy.insertText(result)
     case .fullText:
-      let before = proxy.documentContextBeforeInput ?? ""
-      guard before == original else {
+      let visibleBefore = proxy.documentContextBeforeInput ?? ""
+      guard AIPolishRules.canReplaceFullText(
+        original: original,
+        visibleBefore: visibleBefore)
+      else {
         coordinator.panel?.showError(AIPolishRules.textChangedMessage)
         return
       }
       deleteBackward(times: original.count)
-      insertText(result)
+      proxy.insertText(result)
     }
 
     coordinator.originalText = nil

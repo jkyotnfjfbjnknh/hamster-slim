@@ -91,6 +91,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 3.2.46: 键盘消失/切换时收尾 AI 润色面板与在途请求（取消并清理状态）。
+    finishAIPolishOnDisappear()
     // 3.2.39: 键盘消失时记住当前布局，下次弹出恢复（豆包分支不碰）。
     keyboardContext.saveLastKeyboardTypeIfNeeded()
     // 3.2.7：键盘收起时把学到的词备份到组里（需要完全访问；内容没变不拷），
