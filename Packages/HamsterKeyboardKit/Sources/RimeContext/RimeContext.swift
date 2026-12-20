@@ -703,6 +703,17 @@ public extension RimeContext {
     syncContext()
   }
 
+  /// 3.2.55: 按展示位置选候选（空格/首选等）：翻译成候选自带 index 再选，
+  /// 前缀学习候选置顶时位置与引擎索引不一致，不能直传位置。
+  @MainActor
+  func selectCandidateAtPosition(_ position: Int) {
+    guard suggestions.indices.contains(position) else {
+      selectCandidate(index: position)
+      return
+    }
+    selectCandidate(index: suggestions[position].index)
+  }
+
   /// 根据索引选择候选字
   @MainActor
   func selectCandidate(index: Int) {

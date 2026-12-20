@@ -105,17 +105,17 @@ public extension KeyboardInputViewController {
 
   /// 首选候选字上屏
   func selectPrimaryCandidate() {
-    rimeContext.selectCandidate(index: 0)
+    rimeContext.selectCandidateAtPosition(0)
   }
 
   /// 第二位候选字上屏
   func selectSecondaryCandidate() {
-    rimeContext.selectCandidate(index: 1)
+    rimeContext.selectCandidateAtPosition(1)
   }
 
   /// 第三位候选字上屏
   func selectTertiaryCandidate() {
-    rimeContext.selectCandidate(index: 2)
+    rimeContext.selectCandidateAtPosition(2)
   }
 
   /// 光标移动句首
