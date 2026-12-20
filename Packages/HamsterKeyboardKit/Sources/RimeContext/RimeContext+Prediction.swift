@@ -117,6 +117,7 @@ public extension RimeContext {
   func clearPredictions() {
     predictionCandidates = []
     seededPredictionTail = nil
+    prefixCandidates = []
   }
 
   /// 键盘弹出/光标落位时按光标前文播种预测（3.2.22）：此前预测只在
