@@ -172,19 +172,7 @@ extension KeyboardInputViewController {
         refreshAIPolishButtons()
         return
       }
-      // 宿主可能把选区截断成首尾句双空格拼接，绝不静默送残文。
-      guard !AIPolishRules.isSelectionLikelyTruncated(selected) else {
-        coordinator.originalText = nil
-        coordinator.resultText = nil
-        coordinator.source = .fullText
-        appendAIPolishDebugLog(AIPolishDebugLog.failure(
-          stage: "gate",
-          message: "selectionLikelyTruncated"))
-        presentAIPolishPanel()
-        coordinator.panel?.showError(AIPolishRules.selectionTruncatedMessage)
-        refreshAIPolishButtons()
-        return
-      }
+      // 3.2.56: 选中文本由宿主 app 提供，返回什么润什么，输入法不再自行判断。
       startAIPolishRequest(text: selected, workerURL: url, source: .selection)
     case .fullText:
       // 3.2.55：不选中时宿主返回什么就润色什么，不分段取文、不移动光标、不拼接。
