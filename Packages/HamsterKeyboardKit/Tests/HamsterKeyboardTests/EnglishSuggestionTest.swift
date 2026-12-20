@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import HamsterKit
 import UIKit
 import XCTest
 
@@ -144,7 +145,7 @@ final class EnglishSuggestionTest: XCTestCase {
     XCTAssertTrue(store.candidates.isEmpty)
   }
 
-  func testStoreApplyReplacesPartialWordWithoutSpace() {
+  func testStoreApplyReplacesPartialWordWithSpace() {
     let store = EnglishSuggestionStore(index: makeIndex())
     let proxy = FakeTextDocumentProxy()
     proxy.text = "say hel"
@@ -152,14 +153,87 @@ final class EnglishSuggestionTest: XCTestCase {
     let candidate = store.candidates.first { $0.text == "hello" }
     XCTAssertNotNil(candidate)
     store.apply(candidate!, to: proxy)
-    // 部分词被整词替换，不自动加空格
-    XCTAssertEqual(proxy.text, "say hello")
+    // 3.2.33: 部分词被整词替换，并在词后自动补一个空格
+    XCTAssertEqual(proxy.text, "say hello ")
+    XCTAssertEqual(store.currentWord, "")
     XCTAssertTrue(store.candidates.isEmpty)
-    // 上屏后对同一个词不再弹联想（抑制），词被改动后恢复
+    // 空格后刷新：当前词已结束，候选保持清空
     store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
     XCTAssertTrue(store.candidates.isEmpty)
+    // 上屏后对同一个词不再弹联想（抑制），词被改动后恢复
     store.update(contextBeforeInput: "say hell", contextAfterInput: nil)
     XCTAssertEqual(store.candidates.map { $0.text }, ["hello"])
+  }
+
+  func testStoreApplySpaceCanBeDeletedBackToWordEnd() {
+    let store = EnglishSuggestionStore(index: makeIndex())
+    let proxy = FakeTextDocumentProxy()
+    proxy.text = "say hel"
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    let candidate = store.candidates.first { $0.text == "hello" }
+    XCTAssertNotNil(candidate)
+    store.apply(candidate!, to: proxy)
+    XCTAssertEqual(proxy.text, "say hello ")
+
+    // 退格删掉自动补的空格，回到所选词词尾；候选仍被抑制，不立刻重弹。
+    proxy.deleteBackward()
+    XCTAssertEqual(proxy.text, "say hello")
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    XCTAssertTrue(store.candidates.isEmpty)
+  }
+
+  func testStoreConsecutiveSelectionsDoNotDoubleSpace() {
+    let store = EnglishSuggestionStore(index: makeIndex())
+    let proxy = FakeTextDocumentProxy()
+    proxy.text = "hel"
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    let first = store.candidates.first { $0.text == "hello" }
+    XCTAssertNotNil(first)
+    store.apply(first!, to: proxy)
+    XCTAssertEqual(proxy.text, "hello ")
+
+    // 紧接着输入下一个词并选词：两次选词之间只有单个空格，不叠双空格。
+    proxy.insertText("wor")
+    store.update(contextBeforeInput: proxy.documentContextBeforeInput, contextAfterInput: nil)
+    let second = store.candidates.first { $0.text == "world" }
+    XCTAssertNotNil(second)
+    store.apply(second!, to: proxy)
+    XCTAssertEqual(proxy.text, "hello world ")
+    XCTAssertFalse(proxy.text.contains("  "))
+    XCTAssertTrue(store.candidates.isEmpty)
+  }
+
+  func testStoreRaisesCandidateCountBeyondThree() {
+    let words = [
+      "cab", "cafe", "cage", "cake", "call",
+      "calm", "came", "camp", "can", "cap",
+    ]
+    let index = EnglishCompletionIndex(words: words)
+    // 索引默认上限已放开，不再只回 3 个。
+    XCTAssertEqual(index.completions(forTypedWord: "ca").count, 10)
+    let store = EnglishSuggestionStore(index: index)
+    store.update(contextBeforeInput: "ca", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.count, 10)
+    XCTAssertEqual(
+      store.candidates.map { $0.text },
+      ["cab", "can", "cap", "cafe", "cage", "cake", "call", "calm", "came", "camp"])
+  }
+
+  func testStoreCapsRenderedCandidatesAtMax() {
+    let letters: [Character] = Array("abcdefghijklmnopqrstuvwxyz")
+    var words: [String] = []
+    words.reserveCapacity(45)
+    for offset in 0 ..< 45 {
+      let first = String(letters[offset % 26])
+      let second = String(letters[offset / 26])
+      words.append("zz" + first + second)
+    }
+    let store = EnglishSuggestionStore(index: EnglishCompletionIndex(words: words))
+    store.update(contextBeforeInput: "zz", contextAfterInput: nil as String?)
+    // 有上限地放开：最多 30 个，不全量渲染 45 个。
+    XCTAssertEqual(store.candidates.count, EnglishSuggestionStore.maxCandidates)
+    XCTAssertEqual(EnglishSuggestionStore.maxCandidates, 30)
+    XCTAssertLessThan(store.candidates.count, words.count)
   }
 
   func testStoreWithoutIndexStaysEmpty() {
@@ -168,14 +242,138 @@ final class EnglishSuggestionTest: XCTestCase {
     XCTAssertTrue(store.candidates.isEmpty)
   }
 
-  // MARK: - 包内真实词表
+  // MARK: - 外挂词库包词表（build/english_words.txt）
+
+  private func makeTempWordlistDir() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("EnglishSuggestionTest-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+    return dir
+  }
+
+  private func writeWordlist(_ content: String, to url: URL, mtime: TimeInterval) throws {
+    try content.write(to: url, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSince1970: mtime)],
+      ofItemAtPath: url.path)
+  }
+
+  func testExternalWordlistFileLoadsFromPackBuildDirectory() throws {
+    let dir = try makeTempWordlistDir()
+    let url = dir.appendingPathComponent("english_words.txt")
+    try writeWordlist("# header\nhello\nhelp\nworld\n", to: url, mtime: 1_000)
+
+    let store = EnglishSuggestionStore(wordlistURLs: [url])
+    store.warmUp()
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help", "hello"])
+  }
+
+  func testExternalWordlistFileReloadsAfterPackUpdate() throws {
+    let dir = try makeTempWordlistDir()
+    let url = dir.appendingPathComponent("english_words.txt")
+    try writeWordlist("hello\nhelp\n", to: url, mtime: 1_000)
+
+    let store = EnglishSuggestionStore(wordlistURLs: [url])
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help", "hello"])
+
+    // 词库包更新替换词表（mtime 变化）后，下一次查询自动重载。
+    try writeWordlist("helm\nhello\n", to: url, mtime: 2_000)
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["helm", "hello"])
+  }
+
+  func testMissingExternalWordlistGivesEmptyAndAppearsLater() throws {
+    let dir = try makeTempWordlistDir()
+    let url = dir.appendingPathComponent("english_words.txt")
+
+    // 旧词库包没有 english_words.txt：联想为空、不崩。
+    let store = EnglishSuggestionStore(wordlistURLs: [url])
+    store.warmUp()
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertTrue(store.candidates.isEmpty)
+
+    // 之后安装带词表的新词库包，无需重启 store 即可出联想。
+    try writeWordlist("hello\nhelp\n", to: url, mtime: 1_000)
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help", "hello"])
+  }
+
+  func testWordlistFileCandidateOrderPrefersFirstExistingFile() throws {
+    let dir = try makeTempWordlistDir()
+    let first = dir.appendingPathComponent("build/english_words.txt")
+    let second = dir.appendingPathComponent("shared/english_words.txt")
+    try FileManager.default.createDirectory(at: first.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try writeWordlist("help\n", to: first, mtime: 1_000)
+    try writeWordlist("hello\n", to: second, mtime: 1_000)
+
+    let store = EnglishSuggestionStore(wordlistURLs: [first, second])
+    store.update(contextBeforeInput: "hel", contextAfterInput: nil)
+    XCTAssertEqual(store.candidates.map { $0.text }, ["help"])
+  }
+
+  // MARK: - 3.2.31 真机输入路径（字母直上屏不回调 textDidChange）
+
+  func testDirectAlphabeticInsertRefreshesSuggestionsWithoutTextDidChange() throws {
+    let groupDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("EnglishSuggestionInputPath-\(UUID().uuidString)", isDirectory: true)
+    let buildDir = groupDir.appendingPathComponent("InputSchema/Rime/build", isDirectory: true)
+    try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
+    try "help\nhello\n".write(
+      to: buildDir.appendingPathComponent("english_words.txt"),
+      atomically: true,
+      encoding: .utf8)
+    addTeardownBlock {
+      AppGroupResolver.forceGroupURL = nil
+      AppGroupResolver.forceUnavailable = false
+      try? FileManager.default.removeItem(at: groupDir)
+    }
+    AppGroupResolver.forceUnavailable = false
+    AppGroupResolver.forceGroupURL = groupDir
+
+    let controller = FakeProxyKeyboardInputViewController()
+    controller.keyboardContext.hamsterConfiguration = HamsterConfiguration(
+      keyboard: KeyboardConfiguration(liquidGlassStyle: true, doubaoStyle: false))
+    controller.keyboardContext.setKeyboardType(.alphabetic(.lowercased))
+
+    // 真机字母键走 insertSymbol -> insertTextPatch 直接改 documentProxy，
+    // 不经过 insertText 的 alphabetic 分支，也不会回调 textDidChange。
+    for ch in "hel" {
+      controller.insertSymbol(Symbol(char: String(ch)))
+    }
+
+    // 英文联想刷新被安排到下一轮主线程（等代理文本更新），这里等它跑完。
+    let refreshed = expectation(description: "english suggestions refreshed after direct insert")
+    DispatchQueue.main.async { refreshed.fulfill() }
+    wait(for: [refreshed], timeout: 2)
+
+    XCTAssertEqual(controller.keyboardContext.englishSuggestionStore.currentWord, "hel")
+    XCTAssertEqual(
+      controller.keyboardContext.englishSuggestionStore.candidates.map { $0.text },
+      ["help", "hello"])
+  }
+
+  // MARK: - 砖版包内零字库
 
   func testBundledWordlistAbsentInBrick() {
-    // 砖版包内零字库：无外挂词库时英文联想为空，不崩。
-    let store = EnglishSuggestionStore()
+    // 砖版包内零字库：无外挂词库时英文联想为空、不崩。
+    // 显式传入空词表 URL，避免依赖环境（App Group/沙盒）是否恰好有残留词表。
+    let store = EnglishSuggestionStore(wordlistURLs: [], nextWordURLs: [])
     store.warmUp()
     store.update(contextBeforeInput: "hell", contextAfterInput: nil)
     XCTAssertTrue(store.candidates.isEmpty,
                   "brick build has no bundled wordlist, got \(store.candidates.map { $0.text })")
+  }
+}
+
+/// 测试用控制器：把文档代理换成内存假代理，走控制器真实的直上屏路径。
+private final class FakeProxyKeyboardInputViewController: KeyboardInputViewController {
+  let fakeProxy = FakeTextDocumentProxy()
+
+  override var mainTextDocumentProxy: UITextDocumentProxy {
+    fakeProxy
   }
 }

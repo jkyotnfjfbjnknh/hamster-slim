@@ -233,6 +233,7 @@ jobs:
             '-only-testing:HamsterKitTests/KeyboardLocalDeployTest/testLocalDeployNotCurrentWithoutBundledData' \
             '-only-testing:HamsterKitTests/DictUpdateTest' \
             '-only-testing:HamsterKitTests/KeyboardEnabledCheckTest' \
+            '-only-testing:HamsterKitTests/AIPolishRulesTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify unit tests actually ran and passed
@@ -257,7 +258,13 @@ jobs:
                       'DictUpdateTest/testSuccessfulStage', 'DictUpdateTest/testHashMismatchRejected',
                       'DictUpdateTest/testInstallOverlayAndRollback',
                       'KeyboardEnabledCheckTest/testIsEnabledTeamSuffixedModeID',
-                      'KeyboardEnabledCheckTest/testInstalledKeyboardBundleIDReadsRewrittenAppex'}
+                      'KeyboardEnabledCheckTest/testInstalledKeyboardBundleIDReadsRewrittenAppex',
+                      'AIPolishRulesTest/testValidatedHTTPSURLTrimsAndAcceptsHTTPS',
+                      'AIPolishRulesTest/testValidatedHTTPSURLRejectsNonHTTPSAndInvalidHost',
+                      'AIPolishRulesTest/testVisibleCharacterCountIgnoresWhitespaceAndNewlines',
+                      'AIPolishRulesTest/testEnabledRequiresFullAccessURLTextThresholdAndIdle',
+                      'AIPolishRulesTest/testRequestBodyAndResultParsing',
+                      'AIPolishRulesTest/testHTTPStatusAndBasicErrorMessageMapping'}
           passed = set()
           def visit(node):
               if isinstance(node, dict):
@@ -383,6 +390,12 @@ jobs:
             '-only-testing:HamsterKeyboardKitTests/KeyboardPathEnglishTest/testKeyboardPathEnglishAssociation' \
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testNineGridHasNoSwipeUpActions' \
             '-only-testing:HamsterKeyboardKitTests/EnglishSuggestionTest' \
+            '-only-testing:HamsterKeyboardKitTests/EnglishNextWordTest' \
+            '-only-testing:HamsterKeyboardKitTests/EnglishLearningTest' \
+            '-only-testing:HamsterKeyboardKitTests/NineGridGlobeKeyTest' \
+            '-only-testing:HamsterKeyboardKitTests/EnglishCandidateBarLayoutTest' \
+            '-only-testing:HamsterKeyboardKitTests/PasteboardHintTest' \
+            '-only-testing:HamsterKeyboardKitTests/KeyboardLayoutPersistenceTest' \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify keyboard-path test actually ran and passed
@@ -396,9 +409,13 @@ jobs:
               summary = json.load(f)
           # The keyboard-path test must have run and passed; a skipped run
           # (env var lost) must fail the build, not pass silently.
-          # 1 keyboard-path + 1 nine-grid swipe + 14 English-suggestion
-          # unit tests (3.2.18) = 16 cases.
-          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 16:
+          # 1 keyboard-path + 1 nine-grid swipe + 23 English-suggestion
+          # + 15 English next-word (3.2.35) + 4 nine-grid globe
+          # + 2 English candidate-bar layout (3.2.33)
+          # + 14 pasteboard hint (3.2.37/3.2.38)
+          # + 13 English learning (3.2.39)
+          # + 8 keyboard layout persistence (3.2.39) = 81 cases.
+          if summary.get('result') != 'Passed' or summary.get('failedTests') != 0 or summary.get('skippedTests') != 0 or summary.get('passedTests', 0) < 81:
               sys.exit('Keyboard-path test summary is not a complete passing run; release blocked')
           print('Verified keyboard-path English test passed')
           PY
@@ -685,9 +702,25 @@ jobs:
               sys.exit('Burned dict endpoint string found in a shipped binary')
           if b'api.github.com' in app_bin or b'api.github.com' in kb_bin:
               sys.exit('api.github.com found in a shipped binary')
-          if b'URLSession' in kb_bin:
-              sys.exit('URLSession found in keyboard extension binary')
-          print('Validated network audit: no baked-in endpoint, no api.github.com, extension network-free')
+          # 3.2.43: 键盘扩展新增 AI 润色（唯一联网文件
+          # AIPolish/AIPolishClient.swift，地址由用户在主 App 自填）。
+          # 保留两二进制无内置端点/无 api.github.com；改为源码级断言：
+          # HamsterKeyboardKit/Sources 下 URLSession 只允许出现在
+          # AIPolish/AIPolishClient.swift，且所有 AIPolish 源码无 http(s) 地址字面量。
+          import pathlib, re
+          kb_sources = pathlib.Path('Packages/HamsterKeyboardKit/Sources')
+          allowed = pathlib.PurePosixPath('AIPolish/AIPolishClient.swift')
+          for swift in kb_sources.rglob('*.swift'):
+              text = swift.read_text(errors='ignore')
+              rel = swift.relative_to(kb_sources)
+              if 'URLSession' in text and rel.as_posix() != allowed.as_posix():
+                  sys.exit(f'URLSession found outside {allowed}: {rel}')
+          for swift in pathlib.Path('Packages').glob('**/Sources/**/*.swift'):
+              if 'AIPolish' not in swift.as_posix():
+                  continue
+              if re.search(r'https?://', swift.read_text(errors='ignore')):
+                  sys.exit(f'http(s) URL literal found in AIPolish source: {swift}')
+          print('Validated network audit: no baked-in endpoint, no api.github.com, URLSession only in AIPolishClient.swift, AIPolish sources address-free')
           PY
 
       - name: Upload CI artifacts

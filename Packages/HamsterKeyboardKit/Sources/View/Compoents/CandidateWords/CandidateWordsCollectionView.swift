@@ -43,7 +43,15 @@ public class CandidateWordsCollectionView: UICollectionView {
   var usesEnglishSuggestions: Bool { keyboardContext.keyboardType.isAlphabetic }
 
   var displayedSuggestions: [CandidateSuggestion] {
-    usesEnglishSuggestions ? keyboardContext.englishSuggestionStore.candidates : rimeContext.suggestions
+    let normal = usesEnglishSuggestions ? keyboardContext.englishSuggestionStore.candidates : rimeContext.suggestions
+    guard let hint = pasteboardHintCandidate else { return normal }
+    return [hint] + normal
+  }
+
+  /// 3.2.37: 粘贴板提示项（仅非豆包分支展示，豆包分支不受影响）。
+  var pasteboardHintCandidate: CandidateSuggestion? {
+    guard !keyboardContext.isDoubaoStyleEnabled else { return nil }
+    return keyboardContext.pasteboardHintStore.hintCandidate
   }
 
   init(
@@ -164,14 +172,31 @@ public class CandidateWordsCollectionView: UICollectionView {
     // 3.2.18: 英文联想候选变化时刷新（仅字母布局下数据源读它）。
     keyboardContext.englishSuggestionStore.$candidates
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
+      .sink { [weak self] candidates in
         guard let self = self, self.usesEnglishSuggestions else { return }
         self.reloadData()
+        // 3.2.32: 字母布局的候选不走 RIME，收不到上面 rimeContext.$suggestions
+        // 的空列表回调。展开候选区后点选英文候选（store.apply 清空候选）时
+        // 状态卡在 expand：键盘视图被 RootView 移除、工具栏撑满，只剩收起
+        // 键盘按钮停在中间。候选清空时与九宫格同口径收回收起态并恢复键盘。
+        if candidates.isEmpty, self.candidatesViewState != .collapse {
+          self.candidatesViewState = .collapse
+          self.keyboardContext.candidatesViewState = .collapse
+          self.changeLayout(.collapse)
+        }
       }
       .store(in: &subscriptions)
 
     // 3.2.18: 布局切换后数据源换源，立即重载，避免残留上一布局的候选。
     keyboardContext.keyboardTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.reloadData()
+      }
+      .store(in: &subscriptions)
+
+    // 3.2.37: 粘贴板提示出现/消失时刷新候选列表。
+    keyboardContext.pasteboardHintStore.$hintCandidate
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         self?.reloadData()
@@ -230,23 +255,36 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 //  }
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     if usesEnglishSuggestions { return }
-    if indexPath.item + 1 >= rimeContext.suggestions.count {
+    let pasteOffset = pasteboardHintCandidate == nil ? 0 : 1
+    let normalIndex = indexPath.item - pasteOffset
+    guard normalIndex >= 0 else { return }
+    if normalIndex + 1 >= rimeContext.suggestions.count {
       rimeContext.nextPage()
     }
   }
 
   public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
+    let items = displayedSuggestions
+    guard indexPath.item < items.count else { return }
+    let selected = items[indexPath.item]
+    let pasteOffset = pasteboardHintCandidate == nil ? 0 : 1
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
-    if usesEnglishSuggestions {
-      // 3.2.18: 英文联想点选 = 删掉已打的部分词、换成所选词（不加空格）。
-      let candidates = keyboardContext.englishSuggestionStore.candidates
-      guard indexPath.item < candidates.count else { return }
-      keyboardContext.englishSuggestionStore.apply(candidates[indexPath.item], to: keyboardContext.textDocumentProxy)
+    if selected.isPasteboardHint {
+      keyboardContext.pasteboardHintStore.selectHint(into: keyboardContext.textDocumentProxy)
       return
     }
-    self.rimeContext.selectCandidate(index: indexPath.item)
+    // 3.2.37: 点选普通候选时粘贴项也让位。
+    keyboardContext.pasteboardHintStore.dismissHint()
+    if usesEnglishSuggestions {
+      // 3.2.18/3.2.33: 英文联想点选 = 删掉已打的部分词、换成所选词，并在词后补一个空格。
+      keyboardContext.englishSuggestionStore.apply(selected, to: keyboardContext.textDocumentProxy)
+      return
+    }
+    let rimeIndex = indexPath.item - pasteOffset
+    guard rimeIndex >= 0 else { return }
+    self.rimeContext.selectCandidate(index: rimeIndex)
   }
 
   public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
@@ -266,6 +304,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   }
 
   /// 液态玻璃竖屏新几何（与 CandidateBarView.usesLiquidGlassDividerLayout 同一组条件）。
+  /// 字母布局英文联想无拼音行，不扣拼音行与下方留空。
   private var usesLiquidGlassDividerLayout: Bool {
     keyboardContext.isLiquidGlassEnabled
       && keyboardContext.deviceType == .phone
@@ -273,6 +312,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
       && keyboardContext.interfaceOrientation.isPortrait
       && !keyboardContext.enableEmbeddedInputMode
       && keyboardContext.swipePaging
+      && !keyboardContext.keyboardType.isAlphabetic
   }
 
   private var doubaoCellHeight: CGFloat {
@@ -314,7 +354,9 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
+    let heightOfCodingArea: CGFloat =
+      (keyboardContext.enableEmbeddedInputMode || keyboardContext.keyboardType.isAlphabetic)
+        ? 0 : keyboardContext.heightOfCodingArea
     // 候选 cell 高 = 工具栏 − 拼音行 − 上留白 1pt；液态玻璃竖屏再扣拼音下方留空，
     // 使 cell 与候选区实际高度匹配（展开态同样扣，保持旧展开态行高）。
     let liquidGlassGap: CGFloat = usesLiquidGlassDividerLayout ? CandidateBarView.liquidGlassDividerGap : 0

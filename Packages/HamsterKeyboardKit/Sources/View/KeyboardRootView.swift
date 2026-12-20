@@ -253,6 +253,32 @@ class KeyboardRootView: NibLessView {
     primaryKeyboardView.isHidden = false
   }
 
+  // MARK: - AI 润色全键盘面板（3.2.43）
+
+  private var aiPolishPanelView: UIView?
+
+  /// 显示 AI 润色面板，占满整个键盘（隐藏工具栏与主键盘）。
+  func showAIPolishPanel(_ panel: UIView) {
+    aiPolishPanelView?.removeFromSuperview()
+    panel.frame = bounds
+    panel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    addSubview(panel)
+    bringSubviewToFront(panel)
+    aiPolishPanelView = panel
+    toolbarView.isHidden = true
+    primaryKeyboardView.isHidden = true
+    // 3.2.44: 结果区改为可滚动视图后，面板出现时立即按当前键盘尺寸布局。
+    panel.setNeedsLayout()
+    panel.layoutIfNeeded()
+  }
+
+  func hideAIPolishPanel() {
+    aiPolishPanelView?.removeFromSuperview()
+    aiPolishPanelView = nil
+    toolbarView.isHidden = false
+    primaryKeyboardView.isHidden = false
+  }
+
   deinit {
     subviews.forEach { $0.removeFromSuperview() }
   }

@@ -35,6 +35,20 @@ class CandidatesPagingCollectionView: UICollectionView {
 
   private var diffableDataSource: UICollectionViewDiffableDataSource<Int, CandidateSuggestion>! = nil
 
+  /// 3.2.37: 正常候选（不含粘贴项），供拼接/刷新快照用。
+  private var normalCandidates: [CandidateSuggestion] = []
+
+  /// 3.2.37: 粘贴板提示项（仅非豆包分支展示）。
+  private var pasteboardHintCandidate: CandidateSuggestion? {
+    guard !keyboardContext.isDoubaoStyleEnabled else { return nil }
+    return keyboardContext.pasteboardHintStore.hintCandidate
+  }
+
+  private var displayedCandidates: [CandidateSuggestion] {
+    guard let hint = pasteboardHintCandidate else { return normalCandidates }
+    return [hint] + normalCandidates
+  }
+
   init(
     style: CandidateBarStyle,
     keyboardContext: KeyboardContext,
@@ -117,12 +131,18 @@ class CandidatesPagingCollectionView: UICollectionView {
     return dataSource
   }
 
-  /// 3.2.18: 把英文联想 store 的候选刷进 diffable 数据源（字母布局专用）。
-  func applyEnglishSnapshot() {
+  /// 3.2.37: 按当前候选 + 粘贴项重刷 diffable 快照。
+  func applySnapshot() {
     var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
     snapshot.appendSections([0])
-    snapshot.appendItems(keyboardContext.englishSuggestionStore.candidates, toSection: 0)
+    snapshot.appendItems(displayedCandidates, toSection: 0)
     diffableDataSource.applySnapshotUsingReloadData(snapshot)
+  }
+
+  /// 3.2.18: 把英文联想 store 的候选刷进 diffable 数据源（字母布局专用）。
+  func applyEnglishSnapshot() {
+    normalCandidates = keyboardContext.englishSuggestionStore.candidates
+    applySnapshot()
   }
 
   func combine() {
@@ -150,19 +170,22 @@ class CandidatesPagingCollectionView: UICollectionView {
           candidates.append(suggestion)
         }
 
-        var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(candidates, toSection: 0)
-        diffableDataSource.applySnapshotUsingReloadData(snapshot)
+        normalCandidates = candidates
+        applySnapshot()
       }
       .store(in: &subscriptions)
 
     // 3.2.18: 英文联想候选变化时刷新（仅字母布局下生效）。
     keyboardContext.englishSuggestionStore.$candidates
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
+      .sink { [weak self] candidates in
         guard let self = self, keyboardContext.keyboardType.isAlphabetic else { return }
         self.applyEnglishSnapshot()
+        // 3.2.32: 同横向候选视图：英文候选清空时收回展开态，避免键盘区空着。
+        if candidates.isEmpty, self.candidatesViewState != .collapse {
+          self.candidatesViewState = .collapse
+          self.keyboardContext.candidatesViewState = .collapse
+        }
       }
       .store(in: &subscriptions)
 
@@ -175,11 +198,17 @@ class CandidatesPagingCollectionView: UICollectionView {
         if type.isAlphabetic {
           self.applyEnglishSnapshot()
         } else {
-          var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
-          snapshot.appendSections([0])
-          snapshot.appendItems([], toSection: 0)
-          diffableDataSource.applySnapshotUsingReloadData(snapshot)
+          self.normalCandidates = []
+          self.applySnapshot()
         }
+      }
+      .store(in: &subscriptions)
+
+    // 3.2.37: 粘贴板提示出现/消失时刷新候选列表。
+    keyboardContext.pasteboardHintStore.$hintCandidate
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.applySnapshot()
       }
       .store(in: &subscriptions)
   }
@@ -208,23 +237,34 @@ class CandidatesPagingCollectionView: UICollectionView {
 extension CandidatesPagingCollectionView: UICollectionViewDelegate {
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     if keyboardContext.keyboardType.isAlphabetic { return }
-    let count = diffableDataSource.snapshot(for: indexPath.section).items.count
-    if indexPath.item + 1 == count {
+    let pasteOffset = pasteboardHintCandidate == nil ? 0 : 1
+    let normalIndex = indexPath.item - pasteOffset
+    guard normalIndex >= 0, normalIndex < normalCandidates.count else { return }
+    if normalIndex + 1 == normalCandidates.count {
       rimeContext.nextPage()
     }
   }
 
   public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
+    guard let item = diffableDataSource.itemIdentifier(for: indexPath) else { return }
+    let pasteOffset = pasteboardHintCandidate == nil ? 0 : 1
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
+    if item.isPasteboardHint {
+      keyboardContext.pasteboardHintStore.selectHint(into: keyboardContext.textDocumentProxy)
+      return
+    }
+    // 3.2.37: 点选普通候选时粘贴项也让位。
+    keyboardContext.pasteboardHintStore.dismissHint()
     if keyboardContext.keyboardType.isAlphabetic {
-      // 3.2.18: 英文联想点选 = 删掉已打的部分词、换成所选词（不加空格）。
-      guard let item = diffableDataSource.itemIdentifier(for: indexPath) else { return }
+      // 3.2.18/3.2.33: 英文联想点选 = 删掉已打的部分词、换成所选词，并在词后补一个空格。
       keyboardContext.englishSuggestionStore.apply(item, to: keyboardContext.textDocumentProxy)
       return
     }
-    self.rimeContext.selectCandidate(index: indexPath.item)
+    let rimeIndex = indexPath.item - pasteOffset
+    guard rimeIndex >= 0 else { return }
+    self.rimeContext.selectCandidate(index: rimeIndex)
   }
 
   public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
@@ -261,7 +301,9 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
+    let heightOfCodingArea: CGFloat =
+      (keyboardContext.enableEmbeddedInputMode || keyboardContext.keyboardType.isAlphabetic)
+        ? 0 : keyboardContext.heightOfCodingArea
     // 候选 cell 24pt：工具栏 40pt − 拼音行 15pt − 上留白 1pt；18pt 候选字行高约 21.6pt，上下各留约 1.2pt
     let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 

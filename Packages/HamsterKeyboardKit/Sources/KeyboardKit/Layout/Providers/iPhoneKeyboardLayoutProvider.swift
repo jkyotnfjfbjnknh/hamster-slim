@@ -196,7 +196,9 @@ open class iPhoneKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
     var result = KeyboardActions()
     if let action = keyboardSwitchActionForBottomRow(for: context) { result.append(action) }
 
-    if context.keyboardType.isAlphabetic, context.chineseEnglishSwitchButtonIsOnLeftOfSpaceButton {
+    // 液态玻璃风格下与九宫格空格右侧的地球键对称：切回键固定放空格右侧。
+    let switchOnLeft = context.chineseEnglishSwitchButtonIsOnLeftOfSpaceButton && !context.isLiquidGlassEnabled
+    if context.keyboardType.isAlphabetic, switchOnLeft {
       // 自定义键盘：返回主键盘
       result.append(.keyboardType(context.selectKeyboard))
     }
@@ -206,7 +208,7 @@ open class iPhoneKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
 
     result.append(.space)
 
-    if context.keyboardType.isAlphabetic, !context.chineseEnglishSwitchButtonIsOnLeftOfSpaceButton {
+    if context.keyboardType.isAlphabetic, !switchOnLeft {
       // 自定义键盘：返回主键盘
       result.append(.keyboardType(context.selectKeyboard))
     }

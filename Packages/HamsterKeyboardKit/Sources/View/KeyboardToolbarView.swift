@@ -168,6 +168,20 @@ class KeyboardToolbarView: NibLessView {
   /// suggestions 也显示不出来（皇上真机实证「根本没有预测」）。
   private var predictionBarActive: Bool { !rimeContext.predictionCandidates.isEmpty }
 
+  /// 3.2.30: 字母布局英文联想在场时也要顶替常用功能栏。字母直接上屏
+  /// 不走 RIME，userInputKey 恒为空；只按 userInputKey/预测裁决可见性时
+  /// 候选栏永远是隐藏的，联想候选算出来也看不到。
+  private var englishSuggestionBarActive: Bool {
+    keyboardContext.keyboardType.isAlphabetic
+      && !keyboardContext.englishSuggestionStore.candidates.isEmpty
+  }
+
+  /// 3.2.37: 粘贴板提示项在场时也要顶替常用功能栏（仅非豆包分支）。
+  private var pasteboardHintBarActive: Bool {
+    !keyboardContext.isDoubaoStyleEnabled
+      && keyboardContext.pasteboardHintStore.hintCandidate != nil
+  }
+
   private func updateDoubaoQuickSymbolBar() {
     guard doubaoQuickSymbolBar.superview != nil else { return }
     let show = isDoubaoSymbolLayer(keyboardContext.keyboardType) && rimeContext.userInputKey.isEmpty
@@ -383,13 +397,48 @@ class KeyboardToolbarView: NibLessView {
         self.refreshCandidateBarVisibility()
       }
       .store(in: &subscriptions)
+    // 3.2.30: 英文联想候选变化时翻面候选栏（字母布局下无拼音行文字）。
+    keyboardContext.englishSuggestionStore.$candidates
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self else { return }
+        guard !keyboardContext.enableEmbeddedInputMode else { return }
+        if keyboardContext.keyboardType.isAlphabetic {
+          candidateBarView.phoneticLabel.text = ""
+        }
+        self.refreshCandidateBarVisibility()
+      }
+      .store(in: &subscriptions)
+    // 3.2.37: 粘贴板提示出现/消失时翻面候选栏。
+    keyboardContext.pasteboardHintStore.$hintCandidate
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self = self else { return }
+        guard !keyboardContext.enableEmbeddedInputMode else { return }
+        self.refreshCandidateBarVisibility()
+      }
+      .store(in: &subscriptions)
+    // 3.2.30: 切到字母布局时清掉残留拼音行文字并重裁决候选栏显隐。
+    keyboardContext.keyboardTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] type in
+        guard let self = self else { return }
+        guard !keyboardContext.enableEmbeddedInputMode else { return }
+        if type.isAlphabetic {
+          candidateBarView.phoneticLabel.text = ""
+        }
+        self.refreshCandidateBarVisibility()
+      }
+      .store(in: &subscriptions)
   }
 
-  /// 候选栏/功能栏显隐的唯一裁决处：组字中或预测在场时候选栏显示。
+  /// 候选栏/功能栏显隐的唯一裁决处：组字中、预测在场或字母布局
+  /// 英文联想在场时候选栏显示。
   private func refreshCandidateBarVisibility() {
     let userInputKey = rimeContext.userInputKey
-    commonFunctionBar.isHidden = !userInputKey.isEmpty || predictionBarActive
-    candidateBarView.isHidden = userInputKey.isEmpty && !predictionBarActive
+    let showCandidateBar = !userInputKey.isEmpty || predictionBarActive || englishSuggestionBarActive || pasteboardHintBarActive
+    commonFunctionBar.isHidden = showCandidateBar
+    candidateBarView.isHidden = !showCandidateBar
     updateDoubaoQuickSymbolBar()
     if !candidateBarView.isHidden, candidateBarView.superview == nil {
       candidateBarView.setStyle(style)

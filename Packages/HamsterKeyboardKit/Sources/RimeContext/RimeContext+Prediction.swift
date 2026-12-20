@@ -31,10 +31,23 @@ public extension RimeContext {
       FileManager.appGroupSharedSupportDirectoryURL.appendingPathComponent("build", isDirectory: true),
       FileManager.sandboxSharedSupportDirectory.appendingPathComponent("build", isDirectory: true),
     ]
+    // 3.2.41: 优先读新版 nextword_pi.tsv，缺失或读不到时回退旧 nextword.tsv
+    // （同一 build 目录内新旧两表同包下发；旧表保留作备用）。
     created.fileTable = NextWordFileTable(
-      candidateURLs: buildDirs.map { $0.appendingPathComponent("nextword.tsv") })
+      candidateURLs: Self.nextWordTableCandidateURLs(buildDirs: buildDirs))
     predictionPredictorStorage = created
     return created
+  }
+
+  /// 3.2.41: 预测表候选路径顺序——每个 build 目录先新表后旧表；
+  /// NextWordFileTable 按顺序取第一个存在且可读的表。
+  static func nextWordTableCandidateURLs(buildDirs: [URL]) -> [URL] {
+    buildDirs.flatMap { dir in
+      [
+        dir.appendingPathComponent("nextword_pi.tsv"),
+        dir.appendingPathComponent("nextword.tsv"),
+      ]
+    }
   }
 
   /// 一次上屏结束后刷新预测（由 syncContext 非组字分支调用）。
@@ -57,6 +70,7 @@ public extension RimeContext {
     }
     guard t9SchemaActive, NextWordPredictor.isPredictable(text) else {
       predictionCandidates = []
+      seededPredictionTail = nil
       return
     }
     applyPredictions(after: text)
@@ -66,8 +80,12 @@ public extension RimeContext {
   @MainActor
   func applyPredictions(after word: String) {
     let words = nextWordPredictor.predictions(after: word, limit: 9)
+    seededPredictionTail = word
     predictionCandidates = words
-    if !words.isEmpty {
+    if words.isEmpty {
+      // 链式预测/播种没有下文时清掉上一轮预测展示，避免残留旧候选。
+      suggestions = []
+    } else {
       suggestions = words.enumerated().map { index, word in
         CandidateSuggestion(index: index, label: "", text: word)
       }
@@ -98,6 +116,7 @@ public extension RimeContext {
   @MainActor
   func clearPredictions() {
     predictionCandidates = []
+    seededPredictionTail = nil
   }
 
   /// 键盘弹出/光标落位时按光标前文播种预测（3.2.22）：此前预测只在
@@ -105,8 +124,15 @@ public extension RimeContext {
   /// 学习（不是真实发生的上屏词对）；组字中不播种。
   @MainActor
   func seedPredictionsFromDocumentContext(_ context: String?) {
+    // 3.2.41: 组字中/已有编码时不补播，不覆盖现有候选。
     guard t9SchemaActive, userInputKey.isEmpty else { return }
+    let preedit = rimeContext?.composition?.preedit ?? ""
+    guard preedit.isEmpty else { return }
+    // 候选栏当前展示的是非预测候选（Rime 候选）时也不覆盖。
+    if !suggestions.isEmpty, predictionCandidates.isEmpty { return }
     guard let tail = NextWordPredictor.documentTailForPrediction(context) else { return }
+    // 3.2.41: 幂等保护——同一词尾已经播种/刷新过就不再重复发布。
+    if seededPredictionTail == tail { return }
     lastCommittedForPrediction = tail
     applyPredictions(after: tail)
   }

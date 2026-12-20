@@ -34,6 +34,9 @@ public struct CandidateSuggestion: Identifiable, Equatable, Hashable {
   /// 这些建议在iOS系统键盘中呈现时，通常被引号所包围。
   public var isUnknown: Bool
 
+  /// 3.2.37: 是否为粘贴板提示项（预测栏里的粘贴项）。
+  public var isPasteboardHint: Bool
+
   /// 一个可选的字典，可以包含额外的信息。
   public var additionalInfo: [String: Any]
 
@@ -44,6 +47,7 @@ public struct CandidateSuggestion: Identifiable, Equatable, Hashable {
     title: String? = nil,
     isAutocomplete: Bool = false,
     isUnknown: Bool = false,
+    isPasteboardHint: Bool = false,
     subtitle: String? = nil,
     additionalInfo: [String: Any] = [:]
   ) {
@@ -53,6 +57,7 @@ public struct CandidateSuggestion: Identifiable, Equatable, Hashable {
     self.title = title ?? text
     self.isAutocomplete = isAutocomplete
     self.isUnknown = isUnknown
+    self.isPasteboardHint = isPasteboardHint
     self.subtitle = subtitle
     self.additionalInfo = additionalInfo
   }

@@ -122,14 +122,14 @@ public class KeyboardContext: ObservableObject {
   /**
    The keyboard type that is currently used.
 
-   当前使用的键盘类型。默认中文26键
+   当前使用的键盘类型。默认中文九宫格
    */
-  public private(set) lazy var keyboardType = KeyboardType.chinese(.lowercased)
+  public private(set) lazy var keyboardType = KeyboardType.chineseNineGrid
 
-  /// 初始键盘类型是否只是「配置没读到时的硬编码默认（中文 26 键）」。
+  /// 初始键盘类型是否只是「配置没读到时的硬编码默认（中文九宫格）」。
   /// 无 App Group 时 build/hamster.plist 由键盘本地准备在引擎启动阶段
   /// 才写好（见 RimeContext.prepareKeyboardLocalDataIfNeeded），context
-  /// 初始化时读不到配置、初始类型只能先落默认 26 键；配置就绪后由
+  /// 初始化时读不到配置、初始类型只能先落默认九宫格；配置就绪后由
   /// refreshInitialKeyboardTypeFromConfiguration() 改判回配置值。
   /// 用户手动切过键盘（setKeyboardType 被调用）即清掉，不再改判。
   private var keyboardTypeIsUnconfiguredDefault = false
@@ -259,6 +259,9 @@ public class KeyboardContext: ObservableObject {
   /// 中文布局下候选栏只读 rimeContext，本 store 恒为空、完全让位。
   public let englishSuggestionStore = EnglishSuggestionStore()
 
+  /// 3.2.37: 粘贴板提示状态（预测栏前四字符、点选上屏）。
+  public let pasteboardHintStore = PasteboardHintStore()
+
   /**
    Hamster 应用配置
    */
@@ -296,6 +299,8 @@ public class KeyboardContext: ObservableObject {
     // 配置里没给初始类型（多半是 hamster.plist 还没生成、根本没读到配置）时，
     // 上面的类型只是硬编码默认；记下来，等配置就绪后改判一次。
     self.keyboardTypeIsUnconfiguredDefault = (hamsterConfiguration?.keyboard?.useKeyboardType == nil)
+    // 3.2.39: 有上次缩回时的布局记录就恢复它（豆包分支保持原样）。
+    restoreLastKeyboardTypeIfNeeded()
 
     self.handleInputModeBuilder = { [unowned controller] from, with in
       controller.handleInputModeList(from: from, with: with)
@@ -336,7 +341,8 @@ public class KeyboardContext: ObservableObject {
 
   /// 用户设置的键盘类型
   lazy var selectKeyboard: KeyboardType = {
-    let defaultKeyboard: KeyboardType = .chinese(.lowercased)
+    // 首次安装默认中文九宫格（3.2.39：与上次布局记忆配套）。
+    let defaultKeyboard: KeyboardType = .chineseNineGrid
     let base = hamsterConfiguration?.keyboard?.useKeyboardType
     // 豆包风格工具箱「键盘选择」在键盘里改的（存键盘自己沙盒；主 App 之后改了就以主 App 为准）。
     if isDoubaoStyleEnabled, let local = DoubaoLocalSettings.keyboardType(base: base), let type = local.keyboardType {
@@ -763,6 +769,24 @@ public extension KeyboardContext {
     }
     keyboardType = type
     keyboardTypeSubject.send(type)
+  }
+
+  /// 3.2.39: 恢复上次键盘消失时记住的布局（App Group）。
+  /// 豆包分支继续走自己的本地键盘设置，不碰；没有记录（首次安装）时不动，
+  /// 保持配置默认（中文九宫格）。恢复后清掉「无配置默认」标记，防止配置改判覆盖。
+  func restoreLastKeyboardTypeIfNeeded(defaults: UserDefaults = .hamster) {
+    guard !isDoubaoStyleEnabled else { return }
+    guard let saved: KeyboardType = KeyboardLayoutPersistence.load(from: defaults) else { return }
+    keyboardTypeIsUnconfiguredDefault = false
+    guard saved != keyboardType else { return }
+    keyboardType = saved
+    keyboardTypeSubject.send(saved)
+  }
+
+  /// 3.2.39: 键盘消失时把当前布局存进 App Group（豆包分支不碰）。
+  func saveLastKeyboardTypeIfNeeded(defaults: UserDefaults = .hamster) {
+    guard !isDoubaoStyleEnabled else { return }
+    KeyboardLayoutPersistence.save(keyboardType, to: defaults)
   }
 
   /// 配置在 context 初始化之后才就绪时，把「无配置默认」的初始类型改判

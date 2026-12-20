@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the bundled English completion wordlist for the alphabetic layout.
+"""Build the English completion wordlist for the alphabetic layout.
 
 3.2.18: the English (alphabetic) layout gets a frontend completion strip
 that does NOT go through Rime. Its word source is the same pinned
@@ -10,10 +10,12 @@ no usable weights (two columns, word + spelling; en_ext has a handful of
 1/2 disambiguation weights) and the main list is ordered alphabetically,
 NOT by frequency -- so the loader ranks completions by word length and
 then alphabetically (shorter completions are the common words). The
-output is a plain text file, one word per line in source order,
-committed to the repo as a HamsterKeyboardKit resource:
-
-    Packages/HamsterKeyboardKit/Sources/Resources/english_words.txt
+output is a plain text file, one word per line in source order.
+3.2.30 brick build: it is NOT bundled in the app; build-schema-fixed.sh
+writes it into the external dict pack as build/english_words.txt (same
+channel as nextword.tsv), and the keyboard reads it from the deployed
+Rime build directory. Old packs without this file remain valid; English
+completion simply stays empty.
 
 Only single-token word forms are kept (letters with optional internal
 apostrophes, e.g. "don't", "o'clock"); phrases, file names and other
@@ -22,7 +24,10 @@ lowercased form, first occurrence wins (en before en_ext, matching
 their frequency value). Lines starting with '#' are provenance header
 and are skipped by the loader.
 
-Usage: build-english-wordlist.py [OUTPUT_PATH]
+Usage: build-english-wordlist.py [OUTPUT_PATH] [--source-dir DIR]
+  --source-dir DIR  read en_dicts from an already-extracted pinned
+                    rime-ice tree instead of downloading it (used by
+                    build-schema-fixed.sh, which has the same tree).
 The pinned revision constants below MUST stay in sync with
 ci_scripts/build-schema-fixed.sh (ICE_REF / ICE_SHA256).
 """
@@ -62,24 +67,30 @@ def dict_entries(text: str):
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        root / "Packages/HamsterKeyboardKit/Sources/Resources/english_words.txt")
-
-    url = f"https://codeload.github.com/{ICE_REPO}/tar.gz/{ICE_REF}"
-    print(f"downloading {url}")
-    with urllib.request.urlopen(url, timeout=120) as resp:
-        blob = resp.read()
-    digest = hashlib.sha256(blob).hexdigest()
-    if digest != ICE_SHA256:
-        raise SystemExit(f"rime-ice source SHA-256 mismatch: {digest}")
+    args = sys.argv[1:]
+    source_dir = None
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--source-dir":
+            if i + 1 >= len(args):
+                raise SystemExit("--source-dir needs a path")
+            source_dir = Path(args[i + 1])
+            i += 2
+        else:
+            positional.append(args[i])
+            i += 1
+    out = Path(positional[0]) if positional else (
+        root / "ci_scripts/assets/english_words.txt")
 
     words: list[str] = []
     seen: set[str] = set()
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+    if source_dir is not None:
         for member_name in ("en_dicts/en.dict.yaml", "en_dicts/en_ext.dict.yaml"):
-            member = next(m for m in tar.getmembers()
-                          if m.name.endswith("/" + member_name))
-            text = tar.extractfile(member).read().decode("utf-8")
+            path = source_dir / member_name
+            if not path.is_file():
+                raise SystemExit(f"missing source dict: {path}")
+            text = path.read_text(encoding="utf-8")
             kept = 0
             for word in dict_entries(text):
                 if not WORD_RE.search(word):
@@ -91,6 +102,31 @@ def main() -> int:
                 words.append(word)
                 kept += 1
             print(f"{member_name}: kept {kept} words")
+    else:
+        url = f"https://codeload.github.com/{ICE_REPO}/tar.gz/{ICE_REF}"
+        print(f"downloading {url}")
+        with urllib.request.urlopen(url, timeout=120) as resp:
+            blob = resp.read()
+        digest = hashlib.sha256(blob).hexdigest()
+        if digest != ICE_SHA256:
+            raise SystemExit(f"rime-ice source SHA-256 mismatch: {digest}")
+
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            for member_name in ("en_dicts/en.dict.yaml", "en_dicts/en_ext.dict.yaml"):
+                member = next(m for m in tar.getmembers()
+                              if m.name.endswith("/" + member_name))
+                text = tar.extractfile(member).read().decode("utf-8")
+                kept = 0
+                for word in dict_entries(text):
+                    if not WORD_RE.search(word):
+                        continue
+                    key = word.lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    words.append(word)
+                    kept += 1
+                print(f"{member_name}: kept {kept} words")
 
     header = [
         "# English completion wordlist for the Hamster alphabetic layout.",

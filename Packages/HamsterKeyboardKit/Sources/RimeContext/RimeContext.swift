@@ -98,6 +98,8 @@ public class RimeContext {
     }
   }
   public var lastCommittedForPrediction: String? = nil
+  /// 3.2.41: 最近一次播种/刷新的预测词尾（幂等保护；新输入、重置、退格时清空）。
+  public var seededPredictionTail: String? = nil
 
   private let predictionCandidatesSubject = PassthroughSubject<[String], Never>()
   public var predictionCandidatesPublished: AnyPublisher<[String], Never> {
@@ -106,7 +108,7 @@ public class RimeContext {
 
   /// 3.2.7：当前键盘是否想用 t9（九宫格）方案；t9 方案此刻是否已选上。
   public var wantsT9Schema = false
-  public private(set) var t9SchemaActive = false
+  public internal(set) var t9SchemaActive = false
 
   /// 字母模式（中/英切换）。@Published 供空格键等视图实时跟随；其余 @Published 同样是 @MainActor。
   @MainActor @Published
@@ -160,6 +162,7 @@ public extension RimeContext {
     self.userInputKey = ""
     self.selectCandidatePinyin = nil
     self.predictionCandidates = []
+    self.seededPredictionTail = nil
     self.suggestions.removeAll(keepingCapacity: false)
     Rime.shared.cleanComposition()
   }
