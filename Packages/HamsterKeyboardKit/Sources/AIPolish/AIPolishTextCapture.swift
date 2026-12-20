@@ -193,7 +193,7 @@ public struct AIPolishCaptureState {
         return .inconsistent
       }
       let real = 1
-      capturedText = newSentence + capturedText
+      capturedText = Self.prepending(newSentence, to: capturedText)
       totalMoved += real
       steps += 1
       lastBefore = newBefore
@@ -251,13 +251,31 @@ public struct AIPolishCaptureState {
       stoppedByInconsistent = true
       return .inconsistent
     }
-    capturedText = newSentence + capturedText
+    capturedText = Self.prepending(newSentence, to: capturedText)
     totalMoved += real
     steps += 1
     lastBefore = newBefore
     lastAfter = newAfter
     checkLimitsAfterUpdate()
     return .advanced(realDisplacement: real)
+  }
+
+  /// 前插新句时去掉与已捕获文本的重叠部分。宿主快照并非严格按句：
+  /// before 可能含多句、窗口随光标滑动，整句前插会重复拼接
+  /// （2026-12-20 真机：379 字正文 captured 涨到 1988 撞上限）。
+  /// 取 newSentence 后缀与 captured 前缀的最长重叠，只补非重叠部分。
+  static func prepending(_ newSentence: String, to captured: String) -> String {
+    if captured.isEmpty { return newSentence }
+    if newSentence.hasSuffix(captured) { return newSentence }
+    let maxOverlap = min(newSentence.count, captured.count)
+    if maxOverlap > 0 {
+      for overlap in stride(from: maxOverlap, through: 1, by: -1) {
+        if newSentence.suffix(overlap) == captured.prefix(overlap) {
+          return String(newSentence.dropLast(overlap)) + captured
+        }
+      }
+    }
+    return newSentence + captured
   }
 
   private mutating func checkLimitsAfterUpdate() {

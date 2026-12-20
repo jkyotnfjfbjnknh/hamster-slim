@@ -586,4 +586,18 @@ final class AIPolishCaptureTest: XCTestCase {
     XCTAssertTrue(multiState.stoppedByCharacterLimit)
     XCTAssertGreaterThan(multiState.capturedText.count, AIPolishCaptureState.maxCharacters)
   }
+
+  // 2026-12-20 真机：宿主 before 含多句、窗口滑动，整句前插重复拼接
+  // 使 379 字正文 captured 涨到 1988 撞上限。前插必须去重叠。
+  func testPrependingTrimsOverlapWithCaptured() {
+    XCTAssertEqual(
+      AIPolishCaptureState.prepending("第一句。第二句。", to: "第二句。第三句。"),
+      "第一句。第二句。第三句。")
+    XCTAssertEqual(
+      AIPolishCaptureState.prepending("第一句。第二句。", to: "第二句。"),
+      "第一句。第二句。")
+    XCTAssertEqual(
+      AIPolishCaptureState.prepending("第一句。", to: "第二句。"),
+      "第一句。第二句。")
+  }
 }
