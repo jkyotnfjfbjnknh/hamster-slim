@@ -225,11 +225,11 @@ final class AIPolishPanelView: UIView {
     scrollView.isHidden = false
     resultLabel.isHidden = false
     resultLabel.text = text
-    debugLogLabel.isHidden = false
-    debugLogLabel.text = Self.truncatedForDisplay(debugLogText)
+    debugLogLabel.isHidden = true
+    debugLogLabel.text = ""
     scrollView.setContentOffset(.zero, animated: false)
     buttonRow.isHidden = false
-    setButtonsVisible(cancel: true, retry: true, replace: true, copyLog: true)
+    setButtonsVisible(cancel: true, retry: true, replace: true, copyLog: false)
     useStatusTopLayout(false)
     useFullHeightResultArea(false)
   }
@@ -241,11 +241,11 @@ final class AIPolishPanelView: UIView {
     scrollView.isHidden = false
     resultLabel.isHidden = true
     resultLabel.text = ""
-    debugLogLabel.isHidden = false
-    debugLogLabel.text = Self.truncatedForDisplay(debugLogText)
+    debugLogLabel.isHidden = true
+    debugLogLabel.text = ""
     scrollView.setContentOffset(.zero, animated: false)
     buttonRow.isHidden = false
-    setButtonsVisible(cancel: true, retry: false, replace: false, copyLog: true)
+    setButtonsVisible(cancel: true, retry: false, replace: false, copyLog: false)
     useStatusTopLayout(true)
     useFullHeightResultArea(false)
   }
