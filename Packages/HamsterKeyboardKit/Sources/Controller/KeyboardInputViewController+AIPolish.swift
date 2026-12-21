@@ -2,10 +2,11 @@
 //  KeyboardInputViewController+AIPolish.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色（3.2.55）：门禁 → 有选区只润选区（不动光标）/ 无选区直接取
-//  documentContextBeforeInput 原样送润（不分段取文、不移动光标、不拼接，
-//  宿主返回什么就润色什么）→ 请求 → 结果面板 → 替换/取消/重新润色。
-//  替换前校验不通过一律放弃替换，不动正文。
+//  AI 润色（3.2.56 + 全文取文）：门禁 → 有选区只润选区（b85 原样不动，
+//  不移动光标）/ 无选区走 AIPolishFullTextDriver（按真实位移增量记录，
+//  兼容宿主滑动窗口/多句重叠/重复句/光标在中间；超过 2000 字明确拒绝不截断）
+//  → 请求 → 结果面板 → 替换/取消/重新润色。替换前必须重捕获并与原文逐字全等
+//  才删除插入；任何一步不确定就放弃替换、保留原文。
 //
 
 import Foundation
@@ -24,6 +25,11 @@ final class AIPolishCoordinator {
 
   var isBusy = false
   var origin: AIPolishOrigin?
+  /// 取消请求不释放光标锁；旧任务完成恢复并清理后才允许下一轮取文。
+  var cursorOwnerID: Int?
+  var isCursorOperationActive: Bool {
+    cursorOwnerID != nil
+  }
   var originalText: String?
   var resultText: String?
   /// 本次润色来源：选区路径替换时绝不回退全文。
@@ -64,13 +70,16 @@ final class AIPolishCoordinator {
 extension KeyboardInputViewController {
   // MARK: - 门禁与取文
 
-  /// 取文口径（3.2.55）：有非空选区用 selectedText，否则直接用
-  /// documentContextBeforeInput 原样送润（不再分段取文、不移动光标）；
-  /// 可见字符门禁对选区同样生效。
+  /// 取文口径：有非空选区用 selectedText（b85 不动）；无选区时合并光标两侧可见上下文
+  /// 作为按钮可用门禁，避免光标在文首/句首时按钮误灰。
   func currentAIPolishCaptureText() -> String {
-    AIPolishRules.gateText(
-      selectedText: textDocumentProxy.selectedText,
-      fullText: textDocumentProxy.documentContextBeforeInput)
+    let selected = textDocumentProxy.selectedText
+    if AIPolishRules.chooseSource(selectedText: selected) == .selection {
+      return selected ?? ""
+    }
+    let before = textDocumentProxy.documentContextBeforeInput ?? ""
+    let after = textDocumentProxy.documentContextAfterInput ?? ""
+    return before + after
   }
 
   func isAIPolishAvailableNow() -> Bool {
@@ -78,7 +87,8 @@ extension KeyboardInputViewController {
       hasFullAccess: hasFullAccess,
       workerURL: AIPolishStore.workerURL,
       text: currentAIPolishCaptureText(),
-      isBusy: AIPolishCoordinator.shared.isBusy)
+      isBusy: AIPolishCoordinator.shared.isBusy
+        || AIPolishCoordinator.shared.isCursorOperationActive)
   }
 
   /// 刷新所有 AI 键样式（可用状态随完全访问/地址/文本/空闲变化）。
@@ -132,7 +142,7 @@ extension KeyboardInputViewController {
   func handleAIPolishTap() {
     guard isAIPolishAvailableNow() else { return }
     let coordinator = AIPolishCoordinator.shared
-    guard !coordinator.isBusy else { return }
+    guard !coordinator.isBusy, !coordinator.isCursorOperationActive else { return }
     guard let url = AIPolishStore.workerURL else { return }
 
     resetAIPolishDebugLog()
@@ -175,11 +185,149 @@ extension KeyboardInputViewController {
       // 3.2.56: 选中文本由宿主 app 提供，返回什么润什么，输入法不再自行判断。
       startAIPolishRequest(text: selected, workerURL: url, source: .selection)
     case .fullText:
-      // 3.2.55：不选中时宿主返回什么就润色什么，不分段取文、不移动光标、不拼接。
-      startAIPolishRequest(
-        text: proxy.documentContextBeforeInput ?? "",
-        workerURL: url,
-        source: .fullText)
+      // 无选区时走全文取文驱动（向左扫 + 回 P0 + 向右扫 + 回 P0），完整取文后再送润。
+      startAIPolishFullTextRequest(workerURL: url)
+    }
+  }
+
+  // MARK: - 无选区全文取文适配器
+
+  @MainActor
+  private final class ProxyAIPolishTextHost: AIPolishTextHost {
+    private weak var controller: KeyboardInputViewController?
+    private let requestID: Int
+    private let expectedDocumentID: UUID
+
+    init(
+      controller: KeyboardInputViewController,
+      requestID: Int,
+      expectedDocumentID: UUID
+    ) {
+      self.controller = controller
+      self.requestID = requestID
+      self.expectedDocumentID = expectedDocumentID
+    }
+
+    var documentID: UUID {
+      controller?.textDocumentProxy.documentIdentifier ?? UUID()
+    }
+
+    var selectedText: String? {
+      controller?.textDocumentProxy.selectedText
+    }
+
+    var beforeInput: String {
+      controller?.textDocumentProxy.documentContextBeforeInput ?? ""
+    }
+
+    var afterInput: String {
+      controller?.textDocumentProxy.documentContextAfterInput ?? ""
+    }
+
+    func adjustCursor(by offset: Int) {
+      controller?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+    }
+
+    func canContinue() -> Bool {
+      guard let controller else { return false }
+      let coordinator = AIPolishCoordinator.shared
+      return !Task.isCancelled
+        && coordinator.isCurrent(requestID)
+        && coordinator.cursorOwnerID == requestID
+        && controller.textDocumentProxy.documentIdentifier == expectedDocumentID
+        && (controller.textDocumentProxy.selectedText?.isEmpty ?? true)
+    }
+
+    func waitForChange(
+      fromBefore: String,
+      fromAfter: String,
+      stepTimeout: TimeInterval,
+      deadline: Date
+    ) async -> Bool {
+      let stepDeadline = Date().addingTimeInterval(stepTimeout)
+      while Date() < stepDeadline, Date() < deadline {
+        guard let controller else { return false }
+        let coordinator = AIPolishCoordinator.shared
+        guard coordinator.cursorOwnerID == requestID,
+              controller.textDocumentProxy.documentIdentifier == expectedDocumentID,
+              (controller.textDocumentProxy.selectedText?.isEmpty ?? true)
+        else { return false }
+        let proxy = controller.textDocumentProxy
+        let currentB = proxy.documentContextBeforeInput ?? ""
+        let currentA = proxy.documentContextAfterInput ?? ""
+        if currentB != fromBefore || currentA != fromAfter { return true }
+        // 即使业务任务已取消，已发出的光标移动仍须结算后再返回，避免留错位光标。
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            continuation.resume()
+          }
+        }
+      }
+      guard let controller else { return false }
+      let proxy = controller.textDocumentProxy
+      guard AIPolishCoordinator.shared.cursorOwnerID == requestID,
+            proxy.documentIdentifier == expectedDocumentID,
+            (proxy.selectedText?.isEmpty ?? true)
+      else { return false }
+      return (proxy.documentContextBeforeInput ?? "") != fromBefore
+        || (proxy.documentContextAfterInput ?? "") != fromAfter
+    }
+  }
+
+  /// 无选区全文入口：先完整取文并恢复光标到原位，再送 Workers 润色。
+  private func startAIPolishFullTextRequest(workerURL: URL) {
+    let coordinator = AIPolishCoordinator.shared
+    guard let origin = coordinator.origin else { return }
+    coordinator.task?.cancel()
+    let requestID = coordinator.beginRequest()
+    coordinator.isBusy = true
+    coordinator.source = .fullText
+    coordinator.originalText = nil
+    coordinator.resultText = nil
+    presentAIPolishPanel()
+    coordinator.panel?.showLoading()
+    refreshAIPolishButtons()
+
+    coordinator.task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      guard coordinator.cursorOwnerID == nil else {
+        self.finishAIPolishFailure(AIPolishError.busy, requestID: requestID)
+        return
+      }
+      coordinator.cursorOwnerID = requestID
+      defer {
+        if coordinator.cursorOwnerID == requestID {
+          coordinator.cursorOwnerID = nil
+          self.refreshAIPolishButtons()
+        }
+      }
+      let host = ProxyAIPolishTextHost(
+        controller: self,
+        requestID: requestID,
+        expectedDocumentID: origin.documentID)
+      do {
+        let snapshot = try await AIPolishFullTextDriver.captureFullText(
+          host: host,
+          maxCharacters: AIPolishFullTextCaptureConfig.maxCharacters,
+          stayAtEndForReplace: false,
+          expectedDocumentID: origin.documentID,
+          log: { [weak self] line in
+            self?.appendAIPolishDebugLog(line, requestID: requestID)
+          })
+        guard coordinator.isCurrent(requestID), !Task.isCancelled else { return }
+        let fullText = snapshot.fullText
+        guard fullText.count <= AIPolishFullTextCaptureConfig.maxCharacters else {
+          throw AIPolishFullTextError.tooLong
+        }
+        try self.validateAIPolishSend(text: fullText, workerURL: workerURL, requestID: requestID)
+        coordinator.originalText = fullText
+        self.appendAIPolishDebugLog(
+          AIPolishDebugLog.textEvent("sent", text: fullText), requestID: requestID)
+        let result = try await AIPolishClient.polish(text: fullText, workerURL: workerURL)
+        self.finishAIPolishSuccess(result, requestID: requestID)
+      } catch {
+        self.finishAIPolishFailure(error, requestID: requestID)
+      }
     }
   }
 
@@ -288,6 +436,15 @@ extension KeyboardInputViewController {
       cancelAIPolish()
       return
     }
+    if let fullTextError = error as? AIPolishFullTextError {
+      if fullTextError == .cancelled {
+        cancelAIPolish()
+        return
+      }
+      coordinator.panel?.showError(fullTextError.message)
+      refreshAIPolishButtons()
+      return
+    }
     coordinator.panel?.showError(AIPolishRules.message(for: error))
     refreshAIPolishButtons()
   }
@@ -320,7 +477,7 @@ extension KeyboardInputViewController {
   /// 重新润色：重发同一份捕获原文（选区路径重发同一选区原文），不重新取文。
   func retryAIPolish() {
     let coordinator = AIPolishCoordinator.shared
-    guard !coordinator.isBusy,
+    guard !coordinator.isBusy, !coordinator.isCursorOperationActive,
           let original = coordinator.originalText else { return }
     guard let url = AIPolishStore.workerURL else {
       coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.invalidAddress))
@@ -339,7 +496,7 @@ extension KeyboardInputViewController {
   /// 选区替换不移动光标；全文替换前核对文档、选区与光标两侧快照全等后同步替换。
   func replaceWithAIPolishResult() {
     let coordinator = AIPolishCoordinator.shared
-    guard !coordinator.isBusy,
+    guard !coordinator.isBusy, !coordinator.isCursorOperationActive,
           let original = coordinator.originalText,
           let result = coordinator.resultText
     else { return }
@@ -394,39 +551,110 @@ extension KeyboardInputViewController {
     refreshAIPolishButtons()
   }
 
-  /// 3.2.55 全文替换：校验同文档、无选区、当前 before 与 original 全等、
-  /// 当前 after 与 origin.after 全等；通过后同步删除并插入，不再异步重捕获。
+  /// 全文替换：异步重捕获全文（停在文末）并与 original 逐字全等校验；
+  /// 不通过则恢复光标回原位并放弃替换；通过后同一同步临界区内删除并插入，不再 await。
   @MainActor
   private func verifyAndReplaceAIPolishFullText(original: String, result: String) {
     let coordinator = AIPolishCoordinator.shared
     let proxy = textDocumentProxy
-    guard !coordinator.isBusy,
-          let origin = coordinator.origin
+    guard !coordinator.isBusy, !coordinator.isCursorOperationActive,
+          let origin = coordinator.origin,
+          proxy.documentIdentifier == origin.documentID,
+          proxy.selectedText?.isEmpty ?? true
     else {
       coordinator.panel?.showError(AIPolishRules.textChangedMessage)
       return
     }
-    let currentBefore = proxy.documentContextBeforeInput
-    let passed = proxy.documentIdentifier == origin.documentID
-      && (proxy.selectedText?.isEmpty ?? true)
-      && (currentBefore ?? "") == original
-      && (proxy.documentContextAfterInput ?? "") == origin.after
-    appendAIPolishDebugLog(AIPolishDebugLog.replacePrecheck(
-      source: "fullText",
-      original: original,
-      current: currentBefore,
-      passed: passed))
-    guard passed else {
-      coordinator.panel?.showError(AIPolishRules.textChangedMessage)
-      return
+
+    let requestID = coordinator.beginRequest()
+    coordinator.isBusy = true
+    coordinator.panel?.showLoading()
+    refreshAIPolishButtons()
+
+    coordinator.task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      guard coordinator.cursorOwnerID == nil else {
+        self.finishAIPolishFailure(AIPolishError.busy, requestID: requestID)
+        return
+      }
+      coordinator.cursorOwnerID = requestID
+      defer {
+        if coordinator.cursorOwnerID == requestID {
+          coordinator.cursorOwnerID = nil
+          self.refreshAIPolishButtons()
+        }
+      }
+      let host = ProxyAIPolishTextHost(
+        controller: self,
+        requestID: requestID,
+        expectedDocumentID: origin.documentID)
+      do {
+        let prep = try await AIPolishFullTextDriver.verifyAndPrepareReplace(
+          host: host,
+          originalFullText: original,
+          expectedDocumentID: origin.documentID,
+          maxCharacters: AIPolishFullTextCaptureConfig.maxCharacters,
+          log: { [weak self] line in
+            self?.appendAIPolishDebugLog(line, requestID: requestID)
+          })
+        // 最终检查与 deleteBackward/insertText 之间不得有任何 await。
+        guard coordinator.isCurrent(requestID), !Task.isCancelled else {
+          if case .readyToReplace(let recaptured) = prep,
+             recaptured.endedAtDocumentEnd, !recaptured.afterText.isEmpty {
+            _ = await AIPolishFullTextDriver.restoreCursor(
+              host: host,
+              docID: origin.documentID,
+              direction: .left,
+              expectedText: recaptured.afterText,
+              targetBefore: recaptured.originBefore,
+              targetAfter: recaptured.originAfter)
+          }
+          return
+        }
+        switch prep {
+        case .abortedTextChanged(let cursorRestored):
+          coordinator.isBusy = false
+          coordinator.task = nil
+          let msg = cursorRestored
+            ? AIPolishRules.textChangedMessage
+            : AIPolishFullTextError.restoreFailed.message
+          self.appendAIPolishDebugLog(AIPolishDebugLog.replacePrecheck(
+            source: "fullText-recapture",
+            original: original,
+            current: nil,
+            passed: false), requestID: requestID)
+          coordinator.panel?.setDebugLog(coordinator.debugLogText)
+          coordinator.panel?.showError(msg)
+          self.refreshAIPolishButtons()
+        case .readyToReplace(let recaptured):
+          let currentProxy = self.textDocumentProxy
+          let finalOK = AIPolishFullTextDriver.canCommitFullTextReplacement(
+            originalFullText: original,
+            recaptured: recaptured,
+            currentDocumentID: currentProxy.documentIdentifier,
+            expectedDocumentID: origin.documentID,
+            currentSelection: currentProxy.selectedText,
+            currentAfterInput: currentProxy.documentContextAfterInput ?? "")
+          guard finalOK else {
+            coordinator.isBusy = false
+            coordinator.task = nil
+            coordinator.panel?.setDebugLog(coordinator.debugLogText)
+            coordinator.panel?.showError(AIPolishRules.textChangedMessage)
+            self.refreshAIPolishButtons()
+            return
+          }
+          self.deleteBackward(times: original.count)
+          currentProxy.insertText(result)
+          self.appendAIPolishDebugLog(AIPolishDebugLog.replaceApplied(
+            source: "fullText",
+            deleted: original.count,
+            inserted: result.count,
+            result: result), requestID: requestID)
+          self.finishAIPolishReplacement()
+        }
+      } catch {
+        self.finishAIPolishFailure(error, requestID: requestID)
+      }
     }
-    deleteBackward(times: original.count)
-    proxy.insertText(result)
-    appendAIPolishDebugLog(AIPolishDebugLog.replaceApplied(
-      source: "fullText",
-      deleted: original.count,
-      inserted: result.count,
-      result: result))
-    finishAIPolishReplacement()
   }
 }
