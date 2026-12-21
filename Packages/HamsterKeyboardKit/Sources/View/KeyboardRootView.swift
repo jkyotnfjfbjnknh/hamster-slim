@@ -260,7 +260,7 @@ class KeyboardRootView: NibLessView {
   /// 显示 AI 润色面板，占满整个键盘（隐藏工具栏与主键盘）。
   func showAIPolishPanel(_ panel: UIView) {
     aiPolishPanelView?.removeFromSuperview()
-    panel.frame = bounds
+    panel.frame = bounds.insetBy(dx: 8, dy: 0) // 左右各缩进 8pt
     panel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     addSubview(panel)
     bringSubviewToFront(panel)

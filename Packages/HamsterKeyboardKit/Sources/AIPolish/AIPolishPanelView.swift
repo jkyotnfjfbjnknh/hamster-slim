@@ -48,6 +48,9 @@ final class AIPolishPanelView: UIView {
 
   private func setup() {
     backgroundColor = .systemBackground
+    layer.cornerRadius = 16
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
 
     statusLabel.font = .systemFont(ofSize: 16)
     statusLabel.textColor = .secondaryLabel
