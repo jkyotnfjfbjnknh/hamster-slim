@@ -206,18 +206,20 @@ open class iPhoneKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
     // 地球（系统输入法切换键）
     if context.needsInputModeSwitchKey { result.append(.nextKeyboard) }
 
+    if context.keyboardType.isAlphabetic { result.append(.symbol(.init(char: "@"))) }
     result.append(.space)
+    if context.keyboardType.isAlphabetic { result.append(.symbol(.init(char: "."))) }
 
     if context.keyboardType.isAlphabetic, !switchOnLeft {
       // 自定义键盘：返回主键盘
       result.append(.keyboardType(context.selectKeyboard))
     }
 
-    if context.textDocumentProxy.keyboardType == .emailAddress {
+    if context.textDocumentProxy.keyboardType == .emailAddress, !context.keyboardType.isAlphabetic {
       result.append(.symbol(.init(char: "@")))
       result.append(.symbol(.init(char: ".")))
     }
-    if context.textDocumentProxy.returnKeyType == .go {
+    if context.textDocumentProxy.returnKeyType == .go, !context.keyboardType.isAlphabetic {
       result.append(.symbol(.init(char: ".")))
     }
     result.append(keyboardReturnAction(for: context))
