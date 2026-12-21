@@ -54,11 +54,9 @@ final class AIPolishRulesTest: XCTestCase {
   }
 
   func testRequestTextValidationUsesCompleteTextAndStrictThreshold() {
-    for text in ["", "   \n", "1234567890", "中123456789 \n"] {
-      XCTAssertThrowsError(try AIPolishRules.validateRequestText(text)) { error in
-        XCTAssertEqual(error as? AIPolishError, .notEnoughText)
-      }
-    }
+    // 剪贴板口径：去掉字数下限，短中文也放行。
+    XCTAssertNoThrow(try AIPolishRules.validateRequestText("中123456789 \n"))
+    XCTAssertNoThrow(try AIPolishRules.validateRequestText("中文太短"))
     for text in ["hello world!", "12345678901", "😀😀😀😀😀😀😀😀😀😀😀"] {
       XCTAssertThrowsError(try AIPolishRules.validateRequestText(text)) { error in
         XCTAssertEqual(error as? AIPolishError, .chineseRequired)
@@ -96,17 +94,17 @@ final class AIPolishRulesTest: XCTestCase {
       workerURL: nil,
       text: "hello world!",
       isBusy: false))
-    XCTAssertFalse(AIPolishRules.isEnabled(
+    XCTAssertTrue(AIPolishRules.isEnabled(
       hasFullAccess: true,
       workerURL: url,
-      text: "hello worl", // 10 个可见字符，不满足 > 10
+      text: "hello worl", // 字数门禁已去掉
       isBusy: false))
     XCTAssertFalse(AIPolishRules.isEnabled(
       hasFullAccess: true,
       workerURL: url,
       text: "hello world!",
       isBusy: true))
-    XCTAssertFalse(AIPolishRules.isEnabled(
+    XCTAssertTrue(AIPolishRules.isEnabled(
       hasFullAccess: true,
       workerURL: url,
       text: nil,
@@ -191,7 +189,7 @@ final class AIPolishRulesTest: XCTestCase {
       workerURL: url,
       text: AIPolishRules.gateText(selectedText: "hello world!", fullText: "x"),
       isBusy: false))
-    XCTAssertFalse(AIPolishRules.isEnabled(
+    XCTAssertTrue(AIPolishRules.isEnabled(
       hasFullAccess: true,
       workerURL: url,
       text: AIPolishRules.gateText(selectedText: "hello worl!", fullText: "hello world! long full text"),

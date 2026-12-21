@@ -2,10 +2,9 @@
 //  AIPolishRules.swift
 //  HamsterKit
 //
-//  AI 润色纯逻辑规则（3.2.43 / 3.2.45 / 3.2.46）：地址校验、可见字符计数、
-//  阈值、选区/全文选择策略、2000 字限制、选区与全文替换一致性、
-//  请求/响应协议解析与完整人话错误映射。只 import Foundation，可在
-//  Linux 下抽文件验证；本文件不含任何接口地址。
+//  AI 润色纯逻辑规则：地址校验、中文校验、2000 字限制、剪贴板/旧选区/旧全文
+//  来源策略、替换一致性、请求/响应协议解析与完整人话错误映射。
+//  只 import Foundation，可在 Linux 下抽文件验证；本文件不含任何接口地址。
 //
 
 import Foundation
@@ -18,6 +17,7 @@ public enum AIPolishError: Error, Equatable {
   case notEnoughText
   case chineseRequired
   case selectionTooLong
+  case clipboardTooLong
   case busy
   case timeout
   case network
@@ -34,19 +34,24 @@ extension AIPolishError: LocalizedError {
   }
 }
 
-/// 取文来源（3.2.45）：有非空选区只润选区，否则走全文。
+/// 取文来源：新入口使用 .clipboard；旧选区/全文路径保留。
 public enum AIPolishSource: Equatable {
   case selection
   case fullText
+  case clipboard
 }
 
 public enum AIPolishRules {
   /// 请求超时（秒）
   public static let requestTimeout: TimeInterval = 10
-  /// 可见字符下限：必须严格大于该值
+  /// 旧可见字符下限常量保留，已不再作为门禁。
   public static let minimumVisibleCharacters = 10
   /// 选区润色上限（字）：2000 允许，超过即拒绝，不截断
   public static let maxSelectionCharacters = 2000
+  /// 剪贴板润色上限（字）：2000 允许，超过即拒绝，不截断
+  public static let maxClipboardCharacters = 2000
+  /// 剪贴板没有文字时的提示
+  public static let clipboardEmptyMessage = "剪贴板里没有文字，请先复制要润色的文本"
   /// 替换前发现文本变化时的提示
   public static let textChangedMessage = "文本已变化，未替换"
   /// 3.2.49/b59：选区疑似被宿主截断（首尾句双空格拼接）时的明确提示。
@@ -69,7 +74,7 @@ public enum AIPolishRules {
     return url
   }
 
-  // MARK: - 可见字符计数与启用判定
+  // MARK: - 可见字符计数与中文校验
 
   /// 按 Swift Character 计可见字符，排除空白与换行。
   public static func visibleCharacterCount(_ text: String) -> Int {
@@ -99,19 +104,16 @@ public enum AIPolishRules {
     }
   }
 
-  /// 只校验即将送往 Workers 的完整文本，不用宿主当前可见句代替。
+  /// 只校验即将送往 Workers 的完整文本：保留中文校验，去掉字数下限。
   public static func validateRequestText(_ text: String) throws {
-    guard visibleCharacterCount(text) > minimumVisibleCharacters else {
-      throw AIPolishError.notEnoughText
-    }
     guard containsHanCharacter(text) else {
       throw AIPolishError.chineseRequired
     }
   }
 
-  // MARK: - 选区 / 全文选择策略与替换一致性（3.2.45）
+  // MARK: - 来源策略与替换一致性
 
-  /// 取文策略：selectedText 非空用选区，无选区或空选区回退全文。
+  /// 旧取文策略：selectedText 非空用选区，无选区或空选区回退全文。
   public static func chooseSource(selectedText: String?) -> AIPolishSource {
     if let selectedText, !selectedText.isEmpty {
       return .selection
@@ -119,42 +121,46 @@ public enum AIPolishRules {
     return .fullText
   }
 
-  /// 启用判定用文本：选区非空用选区，否则用全文（光标前上下文）。
-  /// 可见字符计数对选区同样生效。
+  /// 旧启用判定用文本：选区非空用选区，否则用全文（光标前上下文）。
   public static func gateText(selectedText: String?, fullText: String?) -> String {
     switch chooseSource(selectedText: selectedText) {
     case .selection: return selectedText ?? ""
     case .fullText: return fullText ?? ""
+    case .clipboard: return ""
     }
   }
 
-  /// 选区长度是否在上限内（含 2000 字）。
+  /// 旧选区长度是否在上限内（含 2000 字）。
   public static func isSelectionWithinLimit(_ text: String) -> Bool {
     text.count <= maxSelectionCharacters
   }
 
-  /// 3.2.49/b59：检测宿主截断的全选文本。真机 b57 坐实宿主会把首尾句
-  /// 用连续空格拼接（中间句丢失）；命中时明确提示，不静默送残文。
+  /// 剪贴板长度是否在上限内（含 2000 字）。
+  public static func isClipboardWithinLimit(_ text: String) -> Bool {
+    text.count <= maxClipboardCharacters
+  }
+
+  /// 3.2.49/b59：检测宿主截断的全选文本。旧路径保留，新剪贴板入口不再使用。
   public static func isSelectionLikelyTruncated(_ text: String) -> Bool {
     guard text.contains("  ") || text.contains("　　") else { return false }
     let terminators: Set<Character> = ["。", "！", "？", "!", "?", "."]
     return text.contains { terminators.contains($0) }
   }
 
-  /// 选区替换一致性：替换前重读的当前选区必须非空且与润色原文全等。
+  /// 旧选区替换一致性：替换前重读的当前选区必须非空且与润色原文全等。
   public static func canReplaceSelection(original: String, currentSelection: String?) -> Bool {
     guard !original.isEmpty, let currentSelection else { return false }
     return currentSelection == original
   }
 
-  /// 全文替换快速预检：宿主可能只给最后一句，可见后缀匹配不是删除的充分条件。
+  /// 旧全文替换快速预检：宿主可能只给最后一句，可见后缀匹配不是删除的充分条件。
   public static func canReplaceFullText(original: String, visibleBefore: String?) -> Bool {
     guard !original.isEmpty, let visibleBefore, !visibleBefore.isEmpty else { return false }
     guard visibleBefore.count <= original.count else { return false }
     return original.hasSuffix(visibleBefore)
   }
 
-  /// 全文替换最终校验：必须重新捕获完整原文，并核对文档、选区和光标两侧。
+  /// 旧全文替换最终校验：必须重新捕获完整原文，并核对文档、选区和光标两侧。
   public static func canCommitFullTextReplacement(
     original: String,
     recaptured: String,
@@ -173,15 +179,17 @@ public enum AIPolishRules {
     return canReplaceFullText(original: original, visibleBefore: visibleBefore)
   }
 
-  /// AI 键可用判定：完全访问 + 合法 https 地址 + 可见字符 > 10 + 空闲。
+  /// AI 键可用判定：完全访问 + 合法 https 地址 + 空闲。
+  /// text 参数仅为兼容旧调用保留，不再参与长度门禁。
   public static func isEnabled(
     hasFullAccess: Bool,
     workerURL: URL?,
-    text: String?,
+    text: String? = nil,
     isBusy: Bool = false
   ) -> Bool {
-    guard hasFullAccess, !isBusy, workerURL != nil, let text else { return false }
-    return visibleCharacterCount(text) > minimumVisibleCharacters
+    _ = text
+    guard hasFullAccess, !isBusy, workerURL != nil else { return false }
+    return true
   }
 
   // MARK: - 协议解析
@@ -221,7 +229,7 @@ public enum AIPolishRules {
     }
   }
 
-  /// 完整人话文案（3.2.46）：额度/频繁、繁忙、超时、鉴权、断网、地址问题、返回格式异常。
+  /// 完整人话文案：额度/频繁、繁忙、超时、鉴权、断网、地址问题、返回格式异常。
   public static func message(for error: AIPolishError) -> String {
     switch error {
     case .notConfigured: return "未填写接口地址，请到主 App「AI 润色」设置"
@@ -231,6 +239,7 @@ public enum AIPolishRules {
     case .notEnoughText: return "文本太短，至少输入 11 个可见字符"
     case .chineseRequired: return "仅支持润色中文文本"
     case .selectionTooLong: return "选区超过 2000 字，请缩短选区后再试"
+    case .clipboardTooLong: return "剪贴板内容超过 2000 字，请缩短后再试"
     case .busy: return "正在润色中"
     case .timeout: return "请求超时（10 秒），请重试"
     case .network: return "网络连接失败，请检查网络后重试"

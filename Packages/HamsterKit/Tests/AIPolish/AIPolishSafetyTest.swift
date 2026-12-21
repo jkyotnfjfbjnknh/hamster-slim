@@ -21,9 +21,7 @@ final class AIPolishSafetyTest: XCTestCase {
     XCTAssertThrowsError(try AIPolishRules.validateRequestText("hello world!")) { error in
       XCTAssertEqual(error as? AIPolishError, .chineseRequired)
     }
-    XCTAssertThrowsError(try AIPolishRules.validateRequestText("中文太短")) { error in
-      XCTAssertEqual(error as? AIPolishError, .notEnoughText)
-    }
+    XCTAssertNoThrow(try AIPolishRules.validateRequestText("中文太短"))
   }
 
   func testResultParsingRejectsInvisibleOnlyResults() throws {

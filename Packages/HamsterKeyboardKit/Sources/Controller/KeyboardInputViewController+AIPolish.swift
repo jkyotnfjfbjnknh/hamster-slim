@@ -2,10 +2,10 @@
 //  KeyboardInputViewController+AIPolish.swift
 //  HamsterKeyboardKit
 //
-//  AI 润色（3.2.55）：门禁 → 有选区只润选区（不动光标）/ 无选区直接取
-//  documentContextBeforeInput 原样送润（不分段取文、不移动光标、不拼接，
-//  宿主返回什么就润色什么）→ 请求 → 结果面板 → 替换/取消/重新润色。
-//  替换前校验不通过一律放弃替换，不动正文。
+//  AI 润色（3.2.57）：AI 键始终可用（仅保留完全访问、Worker 地址、忙碌门禁）；
+//  点击后一律读取剪贴板文本，不再读取选区/上下文取文，也不做截断检测；
+//  剪贴板无文字或超过 2000 字时仅提示、不发送；发送后展示结果面板，
+//  支持替换/取消/重新润色。替换仅校验同文档，随后 insertText(result)。
 //
 
 import Foundation
@@ -26,7 +26,7 @@ final class AIPolishCoordinator {
   var origin: AIPolishOrigin?
   var originalText: String?
   var resultText: String?
-  /// 本次润色来源：选区路径替换时绝不回退全文。
+  /// 本次润色来源：剪贴板路径替换时只校验同文档，不再校验选区全等。
   var source: AIPolishSource = .fullText
   var task: Task<Void, Never>?
   weak var panel: AIPolishPanelView?
@@ -64,24 +64,24 @@ final class AIPolishCoordinator {
 extension KeyboardInputViewController {
   // MARK: - 门禁与取文
 
-  /// 取文口径（3.2.55）：有非空选区用 selectedText，否则直接用
-  /// documentContextBeforeInput 原样送润（不再分段取文、不移动光标）；
-  /// 可见字符门禁对选区同样生效。
+  /// 旧取文口径保留：有非空选区用 selectedText，否则用光标前上下文。
+  /// 新入口已不再调用本方法。
   func currentAIPolishCaptureText() -> String {
     AIPolishRules.gateText(
       selectedText: textDocumentProxy.selectedText,
       fullText: textDocumentProxy.documentContextBeforeInput)
   }
 
+  /// AI 键可用判定：完全访问 + 合法 https 地址 + 空闲。
+  /// 不再检查文本长度；文本来源统一为点击时的剪贴板。
   func isAIPolishAvailableNow() -> Bool {
     AIPolishRules.isEnabled(
       hasFullAccess: hasFullAccess,
       workerURL: AIPolishStore.workerURL,
-      text: currentAIPolishCaptureText(),
       isBusy: AIPolishCoordinator.shared.isBusy)
   }
 
-  /// 刷新所有 AI 键样式（可用状态随完全访问/地址/文本/空闲变化）。
+  /// 刷新所有 AI 键样式（可用状态随完全访问/地址/空闲变化）。
   func refreshAIPolishButtons() {
     keyboardContext.hasFullAccess = hasFullAccess
     func walk(_ view: UIView) {
@@ -128,7 +128,8 @@ extension KeyboardInputViewController {
 
   // MARK: - 点击入口
 
-  /// AI 键释放动作。不可用时直接忽略：不弹错、不出网（灰色双层拦截）。
+  /// AI 键释放动作。不可用时直接忽略：不弹错、不出网。
+  /// 可用时一律读取剪贴板文本：无文字/纯空白或超过 2000 字时提示且不发送。
   func handleAIPolishTap() {
     guard isAIPolishAvailableNow() else { return }
     let coordinator = AIPolishCoordinator.shared
@@ -136,54 +137,55 @@ extension KeyboardInputViewController {
     guard let url = AIPolishStore.workerURL else { return }
 
     resetAIPolishDebugLog()
+
+    // 3.2.57：一律无脑读剪贴板，不再读取选区/上下文取文，也不做截断检测。
+    let clipboardText = UIPasteboard.general.string
+    let trimmed = clipboardText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard let clipboardText, !trimmed.isEmpty else {
+      coordinator.originalText = nil
+      coordinator.resultText = nil
+      coordinator.origin = nil
+      coordinator.source = .clipboard
+      let message = AIPolishRules.clipboardEmptyMessage
+      appendAIPolishDebugLog(AIPolishDebugLog.failure(
+        stage: "gate",
+        message: message))
+      presentAIPolishPanel()
+      coordinator.panel?.showError(message)
+      refreshAIPolishButtons()
+      return
+    }
+
+    guard AIPolishRules.isClipboardWithinLimit(clipboardText) else {
+      coordinator.originalText = nil
+      coordinator.resultText = nil
+      coordinator.origin = nil
+      coordinator.source = .clipboard
+      let message = AIPolishRules.message(for: AIPolishError.clipboardTooLong)
+      appendAIPolishDebugLog(AIPolishDebugLog.failure(
+        stage: "gate",
+        message: message))
+      presentAIPolishPanel()
+      coordinator.panel?.showError(message)
+      refreshAIPolishButtons()
+      return
+    }
+
     let proxy = textDocumentProxy
-    let selected = proxy.selectedText
-    let before = proxy.documentContextBeforeInput
-    let after = proxy.documentContextAfterInput
     coordinator.origin = AIPolishOrigin(
       documentID: proxy.documentIdentifier,
-      before: before ?? "",
-      after: after ?? "")
-    let source = AIPolishRules.chooseSource(selectedText: selected)
+      before: "",
+      after: "")
     appendAIPolishDebugLog(AIPolishDebugLog.entry(
-      source: source == .selection ? "selection" : "fullText",
-      selectedText: selected,
-      before: before,
-      after: after,
-      cursorNote: aiPolishCursorNote(
-        proxy: proxy,
-        selectedText: selected,
-        before: before,
-        after: after)))
-    switch source {
-    case .selection:
-      guard let selected, !selected.isEmpty else { return }
-      // 已知超限时优先报告长度错误，不截断、不出网。
-      guard AIPolishRules.isSelectionWithinLimit(selected) else {
-        coordinator.originalText = nil
-        coordinator.resultText = nil
-        coordinator.source = .fullText
-        let message = AIPolishRules.message(for: AIPolishError.selectionTooLong)
-        appendAIPolishDebugLog(AIPolishDebugLog.failure(
-          stage: "gate",
-          message: message))
-        presentAIPolishPanel()
-        coordinator.panel?.showError(message)
-        refreshAIPolishButtons()
-        return
-      }
-      // 3.2.56: 选中文本由宿主 app 提供，返回什么润什么，输入法不再自行判断。
-      startAIPolishRequest(text: selected, workerURL: url, source: .selection)
-    case .fullText:
-      // 3.2.55：不选中时宿主返回什么就润色什么，不分段取文、不移动光标、不拼接。
-      startAIPolishRequest(
-        text: proxy.documentContextBeforeInput ?? "",
-        workerURL: url,
-        source: .fullText)
-    }
+      source: "clipboard",
+      selectedText: nil,
+      before: nil,
+      after: nil,
+      cursorNote: "clipboardLen=\(clipboardText.count)"))
+    startAIPolishRequest(text: clipboardText, workerURL: url, source: .clipboard)
   }
 
-  /// 选区、全文和重试共用的最终发送门禁。
+  /// 剪贴板、旧选区、旧全文和重试共用的最终发送门禁。
   @MainActor
   private func validateAIPolishSend(
     text: String,
@@ -201,6 +203,10 @@ extension KeyboardInputViewController {
     guard let origin = coordinator.origin,
           textDocumentProxy.documentIdentifier == origin.documentID
     else { throw AIPolishError.cancelled }
+    if coordinator.source == .clipboard,
+       !AIPolishRules.isClipboardWithinLimit(text) {
+      throw AIPolishError.clipboardTooLong
+    }
     try AIPolishRules.validateRequestText(text)
   }
 
@@ -231,7 +237,7 @@ extension KeyboardInputViewController {
     aiPolishRootView?.hideAIPolishPanel()
   }
 
-  /// 直接请求原文（选区、全文与重新润色共用）；两条路径都不移动光标。
+  /// 直接请求原文（剪贴板、旧选区/全文与重新润色共用）；不移动光标。
   private func startAIPolishRequest(text: String, workerURL: URL, source: AIPolishSource) {
     let coordinator = AIPolishCoordinator.shared
     coordinator.task?.cancel()
@@ -317,7 +323,7 @@ extension KeyboardInputViewController {
     }
   }
 
-  /// 重新润色：重发同一份捕获原文（选区路径重发同一选区原文），不重新取文。
+  /// 重新润色：重发同一份捕获原文（剪贴板路径重发同一份剪贴板原文），不重新取文。
   func retryAIPolish() {
     let coordinator = AIPolishCoordinator.shared
     guard !coordinator.isBusy,
@@ -331,12 +337,18 @@ extension KeyboardInputViewController {
       coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.selectionTooLong))
       return
     }
+    if coordinator.source == .clipboard,
+       !AIPolishRules.isClipboardWithinLimit(original) {
+      coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.clipboardTooLong))
+      return
+    }
     resetAIPolishDebugLog()
     appendAIPolishDebugLog(AIPolishDebugLog.textEvent("retry", text: original))
     startAIPolishRequest(text: original, workerURL: url, source: coordinator.source)
   }
 
-  /// 选区替换不移动光标；全文替换前核对文档、选区与光标两侧快照全等后同步替换。
+  /// 剪贴板替换只校验同文档后 insertText(result)；
+  /// 旧选区替换仍校验选区全等；旧全文替换仍走完整快照校验。
   func replaceWithAIPolishResult() {
     let coordinator = AIPolishCoordinator.shared
     guard !coordinator.isBusy,
@@ -346,6 +358,19 @@ extension KeyboardInputViewController {
     let proxy = textDocumentProxy
 
     switch coordinator.source {
+    case .clipboard:
+      guard let origin = coordinator.origin,
+            proxy.documentIdentifier == origin.documentID
+      else {
+        coordinator.panel?.showError(AIPolishRules.textChangedMessage)
+        return
+      }
+      proxy.insertText(result)
+      appendAIPolishDebugLog(AIPolishDebugLog.replaceApplied(
+        source: "clipboard",
+        deleted: original.count,
+        inserted: result.count,
+        result: result))
     case .selection:
       guard let origin = coordinator.origin,
             proxy.documentIdentifier == origin.documentID
@@ -394,7 +419,7 @@ extension KeyboardInputViewController {
     refreshAIPolishButtons()
   }
 
-  /// 3.2.55 全文替换：校验同文档、无选区、当前 before 与 original 全等、
+  /// 旧全文替换：校验同文档、无选区、当前 before 与 original 全等、
   /// 当前 after 与 origin.after 全等；通过后同步删除并插入，不再异步重捕获。
   @MainActor
   private func verifyAndReplaceAIPolishFullText(original: String, result: String) {
@@ -430,3 +455,4 @@ extension KeyboardInputViewController {
     finishAIPolishReplacement()
   }
 }
+
