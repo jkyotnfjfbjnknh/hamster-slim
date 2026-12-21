@@ -567,12 +567,16 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// AI 润色键是否可用：完全访问 + 合法 https 地址 + 可见字符 > 10 + 空闲。
   private var isAIPolishEnabled: Bool {
     let proxy = keyboardContext.textDocumentProxy
-    let text = (proxy.selectedText?.isEmpty == false ? proxy.selectedText : proxy.documentContextBeforeInput)
+    let selected = proxy.selectedText
+    let text: String? = (selected?.isEmpty == false)
+      ? selected
+      : (proxy.documentContextBeforeInput ?? "") + (proxy.documentContextAfterInput ?? "")
     return AIPolishRules.isEnabled(
       hasFullAccess: keyboardContext.hasFullAccess,
       workerURL: AIPolishStore.workerURL,
       text: text,
-      isBusy: AIPolishCoordinator.shared.isBusy)
+      isBusy: AIPolishCoordinator.shared.isBusy
+        || AIPolishCoordinator.shared.isCursorOperationActive)
   }
 
   private func aiPolishBackgroundColor(isPressed: Bool) -> UIColor {

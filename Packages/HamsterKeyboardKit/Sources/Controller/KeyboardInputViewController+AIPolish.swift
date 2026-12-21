@@ -242,7 +242,8 @@ extension KeyboardInputViewController {
       fromBefore: String,
       fromAfter: String,
       stepTimeout: TimeInterval,
-      deadline: Date
+      deadline: Date,
+      allowSelection: Bool
     ) async -> Bool {
       let stepDeadline = Date().addingTimeInterval(stepTimeout)
       while Date() < stepDeadline, Date() < deadline {
@@ -250,7 +251,7 @@ extension KeyboardInputViewController {
         let coordinator = AIPolishCoordinator.shared
         guard coordinator.cursorOwnerID == requestID,
               controller.textDocumentProxy.documentIdentifier == expectedDocumentID,
-              (controller.textDocumentProxy.selectedText?.isEmpty ?? true)
+              allowSelection || (controller.textDocumentProxy.selectedText?.isEmpty ?? true)
         else { return false }
         let proxy = controller.textDocumentProxy
         let currentB = proxy.documentContextBeforeInput ?? ""
@@ -267,7 +268,7 @@ extension KeyboardInputViewController {
       let proxy = controller.textDocumentProxy
       guard AIPolishCoordinator.shared.cursorOwnerID == requestID,
             proxy.documentIdentifier == expectedDocumentID,
-            (proxy.selectedText?.isEmpty ?? true)
+            allowSelection || (proxy.selectedText?.isEmpty ?? true)
       else { return false }
       return (proxy.documentContextBeforeInput ?? "") != fromBefore
         || (proxy.documentContextAfterInput ?? "") != fromAfter

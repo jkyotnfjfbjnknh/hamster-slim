@@ -21,6 +21,7 @@ import XCTest
 #endif
 
 /// 统一假宿主：支持四种真机常见上下文模式。
+@MainActor
 private final class FakePolishHost: AIPolishTextHost {
   enum WindowMode {
     /// 返回全文 before/after
@@ -196,8 +197,7 @@ private final class FakePolishHost: AIPolishTextHost {
     fromBefore: String,
     fromAfter: String,
     stepTimeout: TimeInterval,
-    deadline: Date
-  ) async -> Bool {
+    deadline: Date, allowSelection: Bool) async -> Bool {
     beforeInput != fromBefore || afterInput != fromAfter
   }
 
@@ -206,6 +206,7 @@ private final class FakePolishHost: AIPolishTextHost {
   }
 }
 
+@MainActor
 final class AIPolishFullTextCaptureTest: XCTestCase {
   // MARK: - 多句全文
 
@@ -582,6 +583,24 @@ final class AIPolishFullTextCaptureTest: XCTestCase {
     XCTAssertEqual(step, .advanced(distance: 2, crossed: "ij"))
     XCTAssertFalse(scanner.isComplete)
     XCTAssertEqual(scanner.failure, .incomplete)
+
+    // 5) 中途出现选区：放弃捕获且恢复光标回原位（b87 回归）
+    let selectionHost = FakePolishHost(
+      text: text,
+      mode: .strictSentence(boundaryBelongsToPrevious: false))
+    selectionHost.onAdjust = { count, host in
+      if count == 2 { host.selectedText = "选" }
+    }
+    do {
+      _ = try await AIPolishFullTextDriver.captureFullText(host: selectionHost)
+      XCTFail("中途出现选区时应抛出 inconsistent")
+    } catch let error as AIPolishFullTextError {
+      XCTAssertEqual(error, .inconsistent)
+    } catch {
+      XCTFail("意外错误: \(error)")
+    }
+    XCTAssertEqual(selectionHost.cursor, text.count)
+    XCTAssertEqual(selectionHost.text, text)
   }
 
   // MARK: - 步进解析器不变量与边界

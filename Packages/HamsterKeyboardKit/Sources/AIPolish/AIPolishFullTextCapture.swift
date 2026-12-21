@@ -697,6 +697,7 @@ public struct AIPolishFullTextSnapshot: Equatable {
 
 /// 抽象宿主接口（纯协议，无 UIKit 依赖）：真机由 UITextDocumentProxy 适配器实现，
 /// 单测由假宿主实现。
+@MainActor
 public protocol AIPolishTextHost {
   var documentID: UUID { get }
   var selectedText: String? { get }
@@ -705,7 +706,7 @@ public protocol AIPolishTextHost {
   /// 请求移动光标（负左正右）。
   func adjustCursor(by offset: Int)
   /// 等待快照变化或单步超时；返回 true 表示快照已发生改变。
-  func waitForChange(fromBefore: String, fromAfter: String, stepTimeout: TimeInterval, deadline: Date) async -> Bool
+  func waitForChange(fromBefore: String, fromAfter: String, stepTimeout: TimeInterval, deadline: Date, allowSelection: Bool) async -> Bool
   /// 当前是否仍允许继续操作（未取消、未切文档、无新选区）。
   func canContinue() -> Bool
 }
@@ -713,6 +714,7 @@ public protocol AIPolishTextHost {
 /// 完整编排：向左扫全文 -> 恢复到 P0 -> 向右扫全文 -> 恢复到 P0（或按需停在文末准备替换）。
 /// 无论成功/失败/超限，默认都尽力把光标恢复到 P0；只有在 `stayAtEndForReplace == true`
 /// 且全文捕获完整时才停在文末，便于调用方同步核对后无 await 地 deleteBackward + insertText。
+@MainActor
 public enum AIPolishFullTextDriver {
   public static func captureFullText(
     host: AIPolishTextHost,
@@ -761,9 +763,10 @@ public enum AIPolishFullTextDriver {
         fromBefore: oldB,
         fromAfter: oldA,
         stepTimeout: AIPolishFullTextCaptureConfig.stepTimeout,
-        deadline: leftDeadline)
+        deadline: leftDeadline, allowSelection: false)
       guard host.documentID == docID, (host.selectedText?.isEmpty ?? true) else {
-        throw AIPolishFullTextError.inconsistent
+        leftError = .inconsistent
+        break
       }
       if !changed {
         if !host.canContinue() {
@@ -833,9 +836,10 @@ public enum AIPolishFullTextDriver {
         fromBefore: oldB,
         fromAfter: oldA,
         stepTimeout: AIPolishFullTextCaptureConfig.stepTimeout,
-        deadline: rightDeadline)
+        deadline: rightDeadline, allowSelection: false)
       guard host.documentID == docID, (host.selectedText?.isEmpty ?? true) else {
-        throw AIPolishFullTextError.inconsistent
+        rightError = .inconsistent
+        break
       }
       if !changed {
         if !host.canContinue() {
@@ -907,7 +911,7 @@ public enum AIPolishFullTextDriver {
     targetAfter: String,
     log: ((String) -> Void)? = nil
   ) async -> Bool {
-    guard host.documentID == docID, (host.selectedText?.isEmpty ?? true) else {
+    guard host.documentID == docID else {
       return false
     }
     let currentB = host.beforeInput
@@ -927,7 +931,7 @@ public enum AIPolishFullTextDriver {
     let sign = direction == .left ? -1 : 1
 
     while returner.shouldContinue {
-      guard host.documentID == docID, (host.selectedText?.isEmpty ?? true) else {
+      guard host.documentID == docID else {
         return false
       }
       if Date() >= deadline {
@@ -942,8 +946,8 @@ public enum AIPolishFullTextDriver {
         fromBefore: oldB,
         fromAfter: oldA,
         stepTimeout: AIPolishFullTextCaptureConfig.stepTimeout,
-        deadline: deadline)
-      guard host.documentID == docID, (host.selectedText?.isEmpty ?? true) else {
+        deadline: deadline, allowSelection: true)
+      guard host.documentID == docID else {
         return false
       }
       if !changed {
