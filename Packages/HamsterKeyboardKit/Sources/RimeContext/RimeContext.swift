@@ -100,6 +100,12 @@ public class RimeContext {
   public var lastCommittedForPrediction: String? = nil
   /// 3.2.41: 最近一次播种/刷新的预测词尾（幂等保护；新输入、重置、退格时清空）。
   public var seededPredictionTail: String? = nil
+  /// 3.2.54: 九键键位前缀学习候选（index 用负数编码，见 selectPrefixCandidate）。
+  public var prefixCandidates: [String] = []
+  /// 3.2.54: 组字期间捕获的九键键位串（只保留数字），上屏时用于记录完整键位。
+  var lastT9InputKeys: String = ""
+  /// 3.2.54: 前缀学习存储（懒建，见 t9PrefixLearningStore）。
+  var t9PrefixLearningStoreStorage: T9PrefixLearningStore? = nil
 
   private let predictionCandidatesSubject = PassthroughSubject<[String], Never>()
   public var predictionCandidatesPublished: AnyPublisher<[String], Never> {
@@ -163,6 +169,8 @@ public extension RimeContext {
     self.selectCandidatePinyin = nil
     self.predictionCandidates = []
     self.seededPredictionTail = nil
+    self.prefixCandidates = []
+    self.lastT9InputKeys = ""
     self.suggestions.removeAll(keepingCapacity: false)
     Rime.shared.cleanComposition()
   }
@@ -695,13 +703,59 @@ public extension RimeContext {
     syncContext()
   }
 
+  /// 3.2.55: 按展示位置选候选（空格/首选等）：翻译成候选自带 index 再选，
+  /// 前缀学习候选置顶时位置与引擎索引不一致，不能直传位置。
+  @MainActor
+  func selectCandidateAtPosition(_ position: Int) {
+    guard suggestions.indices.contains(position) else {
+      selectCandidate(index: position)
+      return
+    }
+    selectCandidate(index: suggestions[position].index)
+  }
+
   /// 根据索引选择候选字
   @MainActor
   func selectCandidate(index: Int) {
+    // 3.2.54: 负数索引为九键前缀学习候选
+    if index < 0 {
+      _ = selectPrefixCandidate(index: index)
+      return
+    }
     // 3.2.19: 预测展示中先走预测点选（直接上屏，不经 Rime 菜单）
     if selectPrediction(index: index) { return }
     _ = Rime.shared.selectCandidate(index: index)
     syncContext()
+  }
+
+  /// 3.2.54: 九键键位前缀学习存储（懒建：App Group 根目录 t9_prefix_learned.json）。
+  var t9PrefixLearningStore: T9PrefixLearningStore {
+    if let existing = t9PrefixLearningStoreStorage { return existing }
+    let url = AppGroupResolver.resolvedGroupURL?
+      .appendingPathComponent("t9_prefix_learned.json")
+    let created = T9PrefixLearningStore(storeURL: url)
+    t9PrefixLearningStoreStorage = created
+    return created
+  }
+
+  /// 3.2.54: 点选九键前缀学习候选：按完整键位串记录，清组字后直接上屏并链式预测。
+  @MainActor
+  @discardableResult
+  func selectPrefixCandidate(index: Int) -> Bool {
+    let candidateIndex = -index - 1
+    guard prefixCandidates.indices.contains(candidateIndex) else { return false }
+    let word = prefixCandidates[candidateIndex]
+    let entries = t9PrefixLearningStore.suggestions(forPrefix: lastT9InputKeys, limit: 3)
+    if let entry = entries.first(where: { $0.word == word }) {
+      t9PrefixLearningStore.record(keys: entry.keys, word: word)
+    }
+    Rime.shared.cleanComposition()
+    publishPredictionCommit(word)
+    suggestions = []
+    refreshPredictions(afterCommit: word)
+    prefixCandidates = []
+    lastT9InputKeys = ""
+    return true
   }
 
   // 同步中文简繁状态
@@ -873,6 +927,10 @@ public extension RimeContext {
 
     // 如果输入状态不是待组字阶段, 则重置输入法
     if !status.isComposing {
+      // 3.2.54: 九键一次上屏结束，用组字期间捕获的键位串记录完整键位 → 词。
+      if t9SchemaActive, !commitText.isEmpty, !lastT9InputKeys.isEmpty {
+        t9PrefixLearningStore.record(keys: lastT9InputKeys, word: commitText)
+      }
       self.commitText = commitText
       self.reset()
       // 3.2.19: 一次上屏结束——九键下刷新下文预测（reset 已清候选，
@@ -881,10 +939,32 @@ public extension RimeContext {
       return
     }
 
+    // 3.2.54: 捕获当前九键键位串（只保留数字），供前缀查询与上屏记录。
+    let currentT9Keys = getInputKeys().filter { $0.isNumber }
+    self.lastT9InputKeys = currentT9Keys
+
     // 注意赋值顺序
     self.userInputKey = userInputText
     self.commitText = commitText
-    self.suggestions = candidates
+    self.suggestions = applyPrefixCandidates(to: candidates, currentKeys: currentT9Keys)
+  }
+
+  /// 3.2.54: 九键键位前缀候选置前，并与 Rime 候选按 text 去重。
+  @MainActor
+  func applyPrefixCandidates(to candidates: [CandidateSuggestion], currentKeys: String) -> [CandidateSuggestion] {
+    guard t9SchemaActive, currentKeys.count >= 4 else {
+      prefixCandidates = []
+      return candidates
+    }
+    let entries = t9PrefixLearningStore.suggestions(forPrefix: currentKeys, limit: 3)
+    prefixCandidates = entries.map { $0.word }
+    guard !entries.isEmpty else { return candidates }
+    let prefixTexts = Set(entries.map { $0.word })
+    let filtered = candidates.filter { !prefixTexts.contains($0.text) }
+    let prefixSuggestions = entries.enumerated().map { index, entry in
+      CandidateSuggestion(index: -(index + 1), label: "", text: entry.word)
+    }
+    return prefixSuggestions + filtered
   }
 
   /// 分页：下一页

@@ -282,9 +282,10 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
       keyboardContext.englishSuggestionStore.apply(selected, to: keyboardContext.textDocumentProxy)
       return
     }
-    let rimeIndex = indexPath.item - pasteOffset
-    guard rimeIndex >= 0 else { return }
-    self.rimeContext.selectCandidate(index: rimeIndex)
+    // 3.2.55: 传候选自带 index（前缀学习候选为负数、Rime 候选为引擎索引），
+    // 不能用展示位置，否则置顶候选会把后面候选整体错位。
+    _ = pasteOffset
+    self.rimeContext.selectCandidate(index: selected.index)
   }
 
   public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {

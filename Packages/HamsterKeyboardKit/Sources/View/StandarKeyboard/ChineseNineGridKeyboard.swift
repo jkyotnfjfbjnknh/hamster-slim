@@ -235,7 +235,8 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
             // [123, #+=, 空格]，液态玻璃下末尾再跟一个地球键；必须按动作
             // 判空格，不能按「最后一键 = 系统键固定宽」的位置假设，否则
             // 空格会被压成系统键宽。地球键按末列固定宽处理，空格自动让出宽度。
-            if button.item.action != .space, button.column == 1 || button.column + 1 == row.endIndex {
+            if button.item.action != .space,
+               (button.column == 1 || button.column + 1 == row.endIndex || button.item.action == .aiPolish) {
               staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: lowerSystemButtonWidth.percentageValue!))
             }
           } else {

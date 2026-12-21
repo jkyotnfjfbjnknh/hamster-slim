@@ -359,8 +359,9 @@ final class EnglishSuggestionTest: XCTestCase {
   // MARK: - 砖版包内零字库
 
   func testBundledWordlistAbsentInBrick() {
-    // 砖版包内零字库：无外挂词库时英文联想为空，不崩。
-    let store = EnglishSuggestionStore()
+    // 砖版包内零字库：无外挂词库时英文联想为空、不崩。
+    // 显式传入空词表 URL，避免依赖环境（App Group/沙盒）是否恰好有残留词表。
+    let store = EnglishSuggestionStore(wordlistURLs: [], nextWordURLs: [])
     store.warmUp()
     store.update(contextBeforeInput: "hell", contextAfterInput: nil)
     XCTAssertTrue(store.candidates.isEmpty,

@@ -53,7 +53,12 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
   open func bottomActions(for actions: KeyboardActionRows, context: KeyboardContext) -> KeyboardActions {
     let row = actions[3]
     guard context.isLiquidGlassEnabled else { return row }
-    return row + [.keyboardType(.alphabetic(.lowercased))]
+    var result = row
+    if let spaceIndex = result.firstIndex(of: .space) {
+      result.insert(.aiPolish, at: spaceIndex)
+    }
+    result.append(.keyboardType(.alphabetic(.lowercased)))
+    return result
   }
 
   open func items(for actions: KeyboardActionRows, context: KeyboardContext) -> KeyboardLayoutItemRows {
