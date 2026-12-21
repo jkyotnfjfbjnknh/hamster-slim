@@ -111,7 +111,7 @@ final class NineGridGlobeKeyTest: XCTestCase {
     globeAction.standardReleaseAction?(controller)
     XCTAssertEqual(controller.recordedKeyboardTypes, [.alphabetic(.lowercased)])
 
-    // 英文 26 键布局：底行为 [123, 空格, 中, 回车]，切回键在空格右侧，
+    // 英文 26 键布局：底行为 [123, @, 空格, ., 中, 回车]，切回键在空格右侧，
     // 动作是现有机制 .keyboardType(context.selectKeyboard)，回到主键盘九宫格。
     // 液态玻璃下即便配置写了「切回键在空格左侧」，也固定到右侧与地球键对称。
     for switchOnLeft in [false, true] {
@@ -123,12 +123,14 @@ final class NineGridGlobeKeyTest: XCTestCase {
       let englishBottom = try XCTUnwrap(englishLayout.itemRows.last?.map(\.action))
       XCTAssertEqual(englishBottom, [
         .keyboardType(.numericNineGrid),
+        .symbol(.init(char: "@")),
         .space,
+        .symbol(.init(char: ".")),
         .keyboardType(.chineseNineGrid),
         .primary(.return),
       ])
 
-      let backAction = englishBottom[2]
+      let backAction = englishBottom[4]
       controller.recordedKeyboardTypes.removeAll()
       backAction.standardReleaseAction?(controller)
       XCTAssertEqual(controller.recordedKeyboardTypes, [.chineseNineGrid])
