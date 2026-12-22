@@ -5,7 +5,7 @@
 //  AI 润色（3.2.57）：AI 键始终可用（仅保留完全访问、Worker 地址、忙碌门禁）；
 //  点击后一律读取剪贴板文本，不再读取选区/上下文取文，也不做截断检测；
 //  剪贴板无文字或超过 2000 字时仅提示、不发送；发送后展示结果面板，
-//  支持替换/取消/重新润色。替换仅校验同文档，随后 insertText(result)。
+//  支持替换/取消/复制结果。替换仅校验同文档，随后 insertText(result)。
 //
 
 import Foundation
@@ -221,7 +221,6 @@ extension KeyboardInputViewController {
     let coordinator = AIPolishCoordinator.shared
     let panel = coordinator.panel ?? AIPolishPanelView()
     panel.onCancel = { [weak self] in self?.cancelAIPolish() }
-    panel.onRetry = { [weak self] in self?.retryAIPolish() }
     panel.onReplace = { [weak self] in self?.replaceWithAIPolishResult() }
     coordinator.panel = panel
     panel.setDebugLog(coordinator.debugLogText)
@@ -321,30 +320,6 @@ extension KeyboardInputViewController {
     if coordinator.isBusy || coordinator.panel != nil {
       cancelAIPolish()
     }
-  }
-
-  /// 重新润色：重发同一份捕获原文（剪贴板路径重发同一份剪贴板原文），不重新取文。
-  func retryAIPolish() {
-    let coordinator = AIPolishCoordinator.shared
-    guard !coordinator.isBusy,
-          let original = coordinator.originalText else { return }
-    guard let url = AIPolishStore.workerURL else {
-      coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.invalidAddress))
-      return
-    }
-    if coordinator.source == .selection,
-       !AIPolishRules.isSelectionWithinLimit(original) {
-      coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.selectionTooLong))
-      return
-    }
-    if coordinator.source == .clipboard,
-       !AIPolishRules.isClipboardWithinLimit(original) {
-      coordinator.panel?.showError(AIPolishRules.message(for: AIPolishError.clipboardTooLong))
-      return
-    }
-    resetAIPolishDebugLog()
-    appendAIPolishDebugLog(AIPolishDebugLog.textEvent("retry", text: original))
-    startAIPolishRequest(text: original, workerURL: url, source: coordinator.source)
   }
 
   /// 剪贴板替换只校验同文档后 insertText(result)；

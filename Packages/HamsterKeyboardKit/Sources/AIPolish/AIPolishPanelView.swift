@@ -15,7 +15,6 @@ import UIKit
 
 final class AIPolishPanelView: UIView {
   var onCancel: (() -> Void)?
-  var onRetry: (() -> Void)?
   var onReplace: (() -> Void)?
 
   private let statusLabel = UILabel()
@@ -23,7 +22,7 @@ final class AIPolishPanelView: UIView {
   private let resultLabel = UILabel()
   private let debugLogLabel = UILabel()
   private let cancelButton = UIButton(type: .system)
-  private let retryButton = UIButton(type: .system)
+  private let copyResultButton = UIButton(type: .system)
   private let replaceButton = UIButton(type: .system)
   private let copyLogButton = UIButton(type: .system)
   private let buttonRow = UIStackView()
@@ -92,11 +91,11 @@ final class AIPolishPanelView: UIView {
     addSubview(scrollView)
 
     cancelButton.setTitle("取消", for: .normal)
-    retryButton.setTitle("重新润色", for: .normal)
+    copyResultButton.setTitle("复制", for: .normal)
     replaceButton.setTitle("替换", for: .normal)
     copyLogButton.setTitle("复制日志", for: .normal)
     cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
-    retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+    copyResultButton.addTarget(self, action: #selector(copyResultTapped), for: .touchUpInside)
     replaceButton.addTarget(self, action: #selector(replaceTapped), for: .touchUpInside)
     copyLogButton.addTarget(self, action: #selector(copyLogTapped), for: .touchUpInside)
 
@@ -104,7 +103,7 @@ final class AIPolishPanelView: UIView {
     buttonRow.distribution = .fillEqually
     buttonRow.spacing = 12
     buttonRow.addArrangedSubview(cancelButton)
-    buttonRow.addArrangedSubview(retryButton)
+    buttonRow.addArrangedSubview(copyResultButton)
     buttonRow.addArrangedSubview(replaceButton)
     buttonRow.addArrangedSubview(copyLogButton)
     buttonRow.translatesAutoresizingMaskIntoConstraints = false
@@ -156,9 +155,9 @@ final class AIPolishPanelView: UIView {
     scrollBottomToButton.isActive = false
   }
 
-  private func setButtonsVisible(cancel: Bool, retry: Bool, replace: Bool, copyLog: Bool) {
+  private func setButtonsVisible(cancel: Bool, copy: Bool, replace: Bool, copyLog: Bool) {
     cancelButton.isHidden = !cancel
-    retryButton.isHidden = !retry
+    copyResultButton.isHidden = !copy
     replaceButton.isHidden = !replace
     copyLogButton.isHidden = !copyLog
   }
@@ -216,7 +215,7 @@ final class AIPolishPanelView: UIView {
     debugLogLabel.isHidden = true
     debugLogLabel.text = ""
     buttonRow.isHidden = true
-    setButtonsVisible(cancel: false, retry: false, replace: false, copyLog: false)
+    setButtonsVisible(cancel: false, copy: false, replace: false, copyLog: false)
     useStatusTopLayout(false)
     useFullHeightResultArea(true)
   }
@@ -228,11 +227,12 @@ final class AIPolishPanelView: UIView {
     scrollView.isHidden = false
     resultLabel.isHidden = false
     resultLabel.text = text
+    copyResultButton.setTitle("复制", for: .normal)
     debugLogLabel.isHidden = true
     debugLogLabel.text = ""
     scrollView.setContentOffset(.zero, animated: false)
     buttonRow.isHidden = false
-    setButtonsVisible(cancel: true, retry: true, replace: true, copyLog: false)
+    setButtonsVisible(cancel: true, copy: true, replace: true, copyLog: false)
     useStatusTopLayout(false)
     useFullHeightResultArea(false)
   }
@@ -248,7 +248,7 @@ final class AIPolishPanelView: UIView {
     debugLogLabel.text = ""
     scrollView.setContentOffset(.zero, animated: false)
     buttonRow.isHidden = false
-    setButtonsVisible(cancel: true, retry: false, replace: false, copyLog: false)
+    setButtonsVisible(cancel: true, copy: false, replace: false, copyLog: false)
     useStatusTopLayout(true)
     useFullHeightResultArea(false)
   }
@@ -257,8 +257,13 @@ final class AIPolishPanelView: UIView {
     onCancel?()
   }
 
-  @objc private func retryTapped() {
-    onRetry?()
+  @objc private func copyResultTapped() {
+    guard let text = resultLabel.text, !text.isEmpty else { return }
+    UIPasteboard.general.string = text
+    copyResultButton.setTitle("已复制", for: .normal)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      self?.copyResultButton.setTitle("复制", for: .normal)
+    }
   }
 
   @objc private func replaceTapped() {
