@@ -451,13 +451,13 @@ public class KeyboardContext: ObservableObject {
   var isLiquidGlassEnabled: Bool {
     guard #available(iOS 26.0, *) else { return false }
     if isDoubaoStyleEnabled { return false }
-    return hamsterConfiguration?.keyboard?.liquidGlassStyle ?? false
+    return hamsterConfiguration?.keyboard?.liquidGlassStyle ?? true
   }
 
-  /// 豆包风格外观是否开启（默认开；配置每次弹出前重读）。自定义配色方案开着时让位给配色方案。
+  /// 豆包风格外观是否开启（默认关；配置每次弹出前重读）。自定义配色方案开着时让位给配色方案。
   var isDoubaoStyleEnabled: Bool {
     if hamsterConfiguration?.keyboard?.enableColorSchema ?? false { return false }
-    return hamsterConfiguration?.keyboard?.doubaoStyle ?? true
+    return hamsterConfiguration?.keyboard?.doubaoStyle ?? false
   }
 
   /// 豆包风格按竖屏宽度等比换算几何用的屏宽（取屏幕短边；还没拿到屏幕尺寸时按 iPhone 16 Pro Max 的 440pt）。

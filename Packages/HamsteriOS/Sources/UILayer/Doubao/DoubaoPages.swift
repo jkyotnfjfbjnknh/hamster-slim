@@ -178,27 +178,6 @@ final class DoubaoLayoutDisplayViewController: DoubaoFormViewController {
   }
 
   override func buildContent() {
-    addGroupTitle("键盘外观")
-    addCard([
-      DoubaoSwitchRow(title: "豆包风格", subtitle: "按豆包输入法 26 键的样子排版和配色", isOn: preferences.doubaoStyle) { [weak self] on in
-        guard let self else { return }
-        preferences.doubaoStyle = on
-        if on, preferences.liquidGlassStyle { preferences.liquidGlassStyle = false }
-        reloadContent()
-      },
-      DoubaoSwitchRow(
-        title: "液态玻璃样式",
-        subtitle: SimplePreferencesViewModel.supportsLiquidGlass ? "实验性，与豆包风格二选一" : "需要 iOS 26 及以上",
-        isOn: preferences.liquidGlassStyle && !preferences.doubaoStyle,
-        isEnabled: SimplePreferencesViewModel.supportsLiquidGlass
-      ) { [weak self] on in
-        guard let self else { return }
-        preferences.liquidGlassStyle = on
-        if on, preferences.doubaoStyle { preferences.doubaoStyle = false }
-        reloadContent()
-      },
-    ], spacingAfter: 24)
-
     // 键盘高度 80%–130%，5% 一档
     addGroupTitle("键盘高度")
     let heightStops = Array(stride(from: 80, through: 130, by: 5))
