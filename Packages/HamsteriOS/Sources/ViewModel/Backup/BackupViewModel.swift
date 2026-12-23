@@ -7,6 +7,7 @@
 
 import Foundation
 import HamsterKeyboardKit
+import HamsterKit
 import OSLog
 import ProgressHUD
 import ZIPFoundation
@@ -81,6 +82,9 @@ public class BackupViewModel {
       try FileManager.copyDirectory(override: true, src: FileManager.tempSharedSupportDirectory, dst: FileManager.sandboxSharedSupportDirectory)
       try FileManager.copyDirectory(override: true, src: FileManager.tempUserDataDirectory, dst: FileManager.sandboxUserDataDirectory)
 
+      // 恢复学习数据、常用语、用户词典镜像与自填地址（旧备份包无此目录则跳过）
+      restoreHamsterUserData()
+
       await ProgressHUD.success("恢复成功, 请重新部署。", delay: 1.5)
     } catch {
       Logger.statistics.error("App restore error: \(error.localizedDescription)")
@@ -118,6 +122,9 @@ public class BackupViewModel {
       try FileManager.createDirectory(dst: backupURL)
     }
 
+    // 学习数据、常用语、用户词典镜像与自填地址一并打包
+    try backupHamsterUserData()
+
     let fileName = DateFormatter.tempFileNameStyle.string(from: Date())
 
     // 生成zip包
@@ -127,5 +134,78 @@ public class BackupViewModel {
   /// 删除备份文件
   func deleteBackupFile(_ backupURL: URL) throws {
     try FileManager.default.removeItem(at: backupURL)
+  }
+
+  /// 备份学习数据到临时目录 HamsterUserData/（随 zip 一起打包，卸载重装后可恢复）
+  private func backupHamsterUserData() throws {
+    let backupDir = FileManager.tempBackupDirectory.appendingPathComponent("HamsterUserData", isDirectory: true)
+    try FileManager.createDirectory(override: true, dst: backupDir)
+
+    let learningFiles = ["t9_prefix_learned.json", "next_word_learned.json", "english_learned.json"]
+    if let groupURL = AppGroupResolver.resolvedGroupURL {
+      for name in learningFiles {
+        copyItemOverwritingIfNeeded(from: groupURL.appendingPathComponent(name), to: backupDir.appendingPathComponent(name))
+      }
+    }
+
+    copyItemOverwritingIfNeeded(
+      from: FileManager.shareURL.appendingPathComponent("custom_phrases.json"),
+      to: backupDir.appendingPathComponent("custom_phrases.json"))
+    copyItemOverwritingIfNeeded(
+      from: FileManager.appGroupUserDictBackupDirectory,
+      to: backupDir.appendingPathComponent("UserDictBackup", isDirectory: true))
+
+    var settings: [String: String] = [:]
+    for key in ["hamster.aiPolish.workerURL", "hamster.dictUpdate.manifestURL"] {
+      if let value = UserDefaults.hamster.string(forKey: key) { settings[key] = value }
+    }
+    try JSONSerialization.data(withJSONObject: settings)
+      .write(to: backupDir.appendingPathComponent("settings.json"))
+
+    let manifest: [String: Any] = [
+      "formatVersion": 1,
+      "createdAt": ISO8601DateFormatter().string(from: Date()),
+      "appVersion": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+    ]
+    try JSONSerialization.data(withJSONObject: manifest)
+      .write(to: backupDir.appendingPathComponent("manifest.json"))
+  }
+
+  /// 恢复 HamsterUserData/ 里的学习数据（旧备份包没有该目录则什么都不做）
+  private func restoreHamsterUserData() {
+    let backupDir = FileManager.tempBackupDirectory.appendingPathComponent("HamsterUserData", isDirectory: true)
+    guard FileManager.default.fileExists(atPath: backupDir.path) else { return }
+
+    let learningFiles = ["t9_prefix_learned.json", "next_word_learned.json", "english_learned.json"]
+    if let groupURL = AppGroupResolver.resolvedGroupURL {
+      for name in learningFiles {
+        copyItemOverwritingIfNeeded(from: backupDir.appendingPathComponent(name), to: groupURL.appendingPathComponent(name))
+      }
+    }
+
+    copyItemOverwritingIfNeeded(
+      from: backupDir.appendingPathComponent("custom_phrases.json"),
+      to: FileManager.shareURL.appendingPathComponent("custom_phrases.json"))
+    copyItemOverwritingIfNeeded(
+      from: backupDir.appendingPathComponent("UserDictBackup", isDirectory: true),
+      to: FileManager.appGroupUserDictBackupDirectory)
+
+    guard let data = try? Data(contentsOf: backupDir.appendingPathComponent("settings.json")),
+          let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+    for key in ["hamster.aiPolish.workerURL", "hamster.dictUpdate.manifestURL"] {
+      if let value = settings[key] as? String { UserDefaults.hamster.set(value, forKey: key) }
+    }
+  }
+
+  /// 单项覆盖拷贝：源不存在跳过，目标存在先删，失败只记日志不抛
+  private func copyItemOverwritingIfNeeded(from source: URL, to destination: URL) {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: source.path) else { return }
+    do {
+      if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+      try fm.copyItem(at: source, to: destination)
+    } catch {
+      Logger.statistics.error("backup copy failed: \(source.path) -> \(destination.path), \(error.localizedDescription)")
+    }
   }
 }

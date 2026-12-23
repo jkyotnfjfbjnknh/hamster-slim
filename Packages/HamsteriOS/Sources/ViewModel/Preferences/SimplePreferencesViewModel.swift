@@ -119,7 +119,7 @@ public class SimplePreferencesViewModel {
 
   public var liquidGlassStyle: Bool {
     get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.liquidGlassStyle ?? false
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.liquidGlassStyle ?? true
     }
     set {
       HamsterAppDependencyContainer.shared.configuration.keyboard?.liquidGlassStyle = newValue
@@ -131,7 +131,7 @@ public class SimplePreferencesViewModel {
 
   public var doubaoStyle: Bool {
     get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.doubaoStyle ?? true
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.doubaoStyle ?? false
     }
     set {
       HamsterAppDependencyContainer.shared.configuration.keyboard?.doubaoStyle = newValue
