@@ -131,6 +131,13 @@ public extension KeyboardButton {
 
     /// 划动手势应在长按手势之前触发
     if let touchBeginTimestamp = touchBeginTimestamp, touch.timestamp - touchBeginTimestamp < longPressDelay {
+      // 3.2.63：九宫格（中文/数字）与英文键盘彻底关划动识别——长按窗口内
+      // 滑动不判定划动、不设 swipeGestureHandle，松手走正常 release，
+      // bounds 内（或容差内）照常输入该键，手指带滑动不再漏键。
+      // 长按之后的 dragAction（空格拖光标）走下面的路径，不受影响。
+      if keyboardContext.keyboardType.isSwipeRecognitionDisabled {
+        return
+      }
       let distanceThreshold: CGFloat = keyboardContext.distanceThreshold // 划动距离的阈值
       let tangentThreshold: CGFloat = keyboardContext.tangentThreshold // 划动角度正切阈值
 

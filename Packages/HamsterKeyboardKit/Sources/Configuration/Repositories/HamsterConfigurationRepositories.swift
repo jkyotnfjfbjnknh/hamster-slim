@@ -141,6 +141,10 @@ public class HamsterConfigurationRepositories {
       configuration = try configuration.merge(with: appConfig, uniquingKeysWith: { _, buildValue in buildValue })
     }
 
+    // 3.2.63：九宫格（中文/数字）与英文键盘划动彻底关，合并后剔除
+    // 这三类条目，旧用户配置/备份带回的划动也不生效。
+    configuration.swipe?.removeSwipeDisabledKeyboardTypes()
+
     return configuration
   }
 

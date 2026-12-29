@@ -182,6 +182,11 @@ open class SystemKeyboardLayoutProvider: KeyboardLayoutProvider {
    根据提供的布局参数获取布局 item 的划动配置。
    */
   open func itemSwipes(for action: KeyboardAction, row: Int, index: Int, context: KeyboardContext) -> [KeySwipe] {
+    // 3.2.63：英文键盘划动硬关（含豆包「，。」键上滑），任何配置都挂不上；
+    // 中文 26 键与自定义键盘的划动保持原样。
+    if context.keyboardType.isAlphabetic {
+      return []
+    }
     // 豆包风格「，。」键：点按出「，」，上滑出「。」（英文键盘为 , 与 .），都交给 RIME/直接上屏的现有通道。
     if let swipes = doubaoCommaKeySwipes(for: action, row: row, context: context) {
       return swipes
