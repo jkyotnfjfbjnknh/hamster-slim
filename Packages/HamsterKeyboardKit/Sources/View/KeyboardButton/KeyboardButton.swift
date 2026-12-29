@@ -343,6 +343,10 @@ extension KeyboardButton {
     if keyboardContext.keyboardType.isCustom, let buttonText = item.key?.label.text, !buttonText.isEmpty {
       return buttonText
     }
+    // 九键左上角键气泡与键面一致：组字中「分隔」，空闲「@」。
+    if let label = item.action.chineseNineGridAtKeyLabel(isComposing: !rimeContext.userInputKey.isEmpty) {
+      return label
+    }
     return appearance.buttonText(for: item.action) ?? ""
   }
 

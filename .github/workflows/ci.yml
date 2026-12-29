@@ -390,6 +390,7 @@ jobs:
             '-only-testing:HamsterKeyboardKitTests/KeyboardPathEnglishTest/testKeyboardPathEnglishAssociation' \
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testNineGridHasNoSwipeUpActions' \
             '-only-testing:HamsterKeyboardKitTests/NineGridSwipeTest/testRemoveSwipeDisabledKeyboardTypesKeepsOnlyChinese' \
+            '-only-testing:HamsterKeyboardKitTests/NineGridAtKeyLabelTest' \
             '-only-testing:HamsterKeyboardKitTests/EnglishSuggestionTest' \
             '-only-testing:HamsterKeyboardKitTests/EnglishNextWordTest' \
             '-only-testing:HamsterKeyboardKitTests/EnglishLearningTest' \
