@@ -128,9 +128,7 @@ open class NumericNineGridKeyboardLayoutProvider: KeyboardLayoutProvider {
   }
 
   open func itemSwipes(for action: KeyboardAction, row: Int, index: Int, context: KeyboardContext) -> [KeySwipe] {
-    if let swipe = context.keyboardSwipe[context.keyboardType]?[action] {
-      return swipe
-    }
+    // 3.2.63：数字九宫格划动硬关，任何配置都挂不上按键划动。
     return []
   }
 

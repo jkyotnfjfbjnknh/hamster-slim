@@ -67,6 +67,18 @@ public struct KeyboardSwipeConfiguration: Codable, Hashable {
     try container.encodeIfPresent(self.keyboardSwipe, forKey: .keyboardSwipe)
   }
 
+  /// 剔除已彻底关闭划动的键盘类型条目（3.2.63：中文九宫格、数字九宫格、
+  /// 英文键盘），防止旧用户配置/备份把划动带回来；其余条目原样保留。
+  /// keyboardSwipeMapping 是派生值，剔除后必须一并重建，否则消费层
+  /// 读到的仍是旧映射。
+  public mutating func removeSwipeDisabledKeyboardTypes() {
+    keyboardSwipe = keyboardSwipe?.filter { swipe in
+      guard let keyboardType = swipe.keyboardType else { return true }
+      return !keyboardType.isSwipeRecognitionDisabled
+    }
+    keyboardSwipeMapping = keyboardSwipeToMap(keyboardSwipe)
+  }
+
   private func keyboardSwipeToMap(_ keyboardSwipe: [KeyboardSwipe]?) -> [KeyboardType: KeySwipeMapping] {
     var result = [KeyboardType: KeySwipeMapping]()
     for ks in keyboardSwipe ?? [] {

@@ -262,6 +262,13 @@ public extension KeyboardType {
     }
   }
 
+  /// 是否彻底关闭按键划动识别（3.2.63）：中文九宫格、数字九宫格与
+  /// 英文键盘不做划动判定，手指带滑动松手照常按该键输入，不吞键；
+  /// 中文 26 键与自定义键盘的划动保持原样。
+  var isSwipeRecognitionDisabled: Bool {
+    isChineseNineGrid || isNumberNineGrid || isAlphabetic
+  }
+
   /// 是否是中文主键盘（即输入中文的键盘，不包含数字及符号）
   var isChinesePrimaryKeyboard: Bool {
     switch self {

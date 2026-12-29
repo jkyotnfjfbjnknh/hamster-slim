@@ -44,4 +44,31 @@ final class NineGridSwipeTest: XCTestCase {
     XCTAssertTrue(nineGridUp.isEmpty,
                   "chineseNineGrid still has swipe-up actions: \(nineGridUp.map { "\($0.action)" })")
   }
+
+  // 3.2.63：九宫格（中文/数字）与英文键盘划动彻底关，配置层剔除这三类
+  // 条目（旧用户配置/备份带回的也不生效），中文 26 键条目原样保留；
+  // 派生映射 keyboardSwipeMapping 必须同步重建。
+  func testRemoveSwipeDisabledKeyboardTypesKeepsOnlyChinese() {
+    func swipeKeys(_ digit: String) -> [Key] {
+      [Key(action: .character("a"),
+           swipe: [KeySwipe(direction: .up, action: .character(digit), label: .empty)])]
+    }
+    let chineseKeys = swipeKeys("1")
+    var swipe = KeyboardSwipeConfiguration(keyboardSwipe: [
+      KeyboardSwipe(keyboardType: .chineseNineGrid, keys: swipeKeys("2")),
+      KeyboardSwipe(keyboardType: .numericNineGrid, keys: swipeKeys("3")),
+      KeyboardSwipe(keyboardType: .alphabetic(.lowercased), keys: swipeKeys("4")),
+      KeyboardSwipe(keyboardType: .alphabetic(.uppercased), keys: swipeKeys("5")),
+      KeyboardSwipe(keyboardType: .chinese(.lowercased), keys: chineseKeys),
+    ])
+
+    swipe.removeSwipeDisabledKeyboardTypes()
+
+    XCTAssertEqual(swipe.keyboardSwipe?.count, 1)
+    XCTAssertEqual(swipe.keyboardSwipe?.first?.keyboardType, .chinese(.lowercased))
+    XCTAssertEqual(swipe.keyboardSwipe?.first?.keys, chineseKeys)
+    XCTAssertEqual(Set(swipe.keyboardSwipeMapping.keys), [.chinese(.lowercased)])
+    XCTAssertEqual(swipe.keyboardSwipeMapping[.chinese(.lowercased)]?[.character("a")]?.first?.action,
+                   .character("1"))
+  }
 }
