@@ -21,6 +21,7 @@ public class KeyboardButtonContentView: NibLessView {
   private let rimeContext: RimeContext
   private var oldBounds: CGRect = .zero
   private var doubaoReturnSubscription: AnyCancellable?
+  private var nineGridAtKeySubscription: AnyCancellable?
 
   /// 豆包风格（r4 真机）：有拼音组字时回车键文字变「确定」（点按上屏拼音原文），组字结束恢复原文字。九宫格不变。
   private var showsDoubaoConfirmTitle: Bool {
@@ -37,6 +38,22 @@ public class KeyboardButtonContentView: NibLessView {
       .sink { [weak self] inputKey in
         guard let self = self else { return }
         self.textContentView.setTextValue(inputKey.isEmpty ? self.buttonText : "确定")
+      }
+  }
+
+  /// 九键左上角键：空闲键面「@」，有拼音组字时变「分隔」（此时点按送
+  /// RIME 分隔符），组字结束变回「@」。不设风格门禁，液态玻璃下生效。
+  private func observeComposingForNineGridAtKey() {
+    guard action.isChineseNineGridAtKey, contentView === textContentView else { return }
+    if let label = action.chineseNineGridAtKeyLabel(isComposing: !rimeContext.userInputKey.isEmpty) {
+      textContentView.setTextValue(label)
+    }
+    nineGridAtKeySubscription = rimeContext.userInputKeyPublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] inputKey in
+        guard let self = self,
+              let label = self.action.chineseNineGridAtKeyLabel(isComposing: !inputKey.isEmpty) else { return }
+        self.textContentView.setTextValue(label)
       }
   }
 
@@ -136,6 +153,7 @@ public class KeyboardButtonContentView: NibLessView {
     setupContentView()
     setupAppearance()
     observeDoubaoComposingForReturnKey()
+    observeComposingForNineGridAtKey()
   }
 
   // MARK: - Layout

@@ -67,7 +67,10 @@ public extension KeyboardAction {
       return context.keyboardType.isChinese ? "空格" : "space"
     case .returnLastKeyboard: return "返回"
     case .symbol(let symbol), .symbolOfDark(let symbol): return symbol.char
-    case .chineseNineGrid(let symbol): return symbol.char
+    case .chineseNineGrid(let symbol):
+      // 左上角键内部 symbol 仍是 "@#"（动作/配置映射不动），但液态玻璃下
+      // 点按只上屏 @、组字中作拼音分隔符，输不了 #，键面只显示 @。
+      return symbol.char == "@#" ? "@" : symbol.char
     case .cleanSpellingArea: return "重输"
     case .delimiter: return "分词"
     case .aiPolish: return "AI"
@@ -81,6 +84,19 @@ public extension KeyboardAction {
 
    如果该操作的文本代表图像资源，则该操作的文本使用图像替换。
    */
+  /// 是否九键左上角「@#」键（空闲上屏 @，组字中作拼音分隔符）。
+  var isChineseNineGridAtKey: Bool {
+    if case .chineseNineGrid(let symbol) = self { return symbol.char == "@#" }
+    return false
+  }
+
+  /// 九键左上角键的键面/气泡文字：组字中显示「分隔」，空闲显示「@」；
+  /// 不是该键时返回 nil。纯函数，供键面观察与按下气泡共用。
+  func chineseNineGridAtKeyLabel(isComposing: Bool) -> String? {
+    guard isChineseNineGridAtKey else { return nil }
+    return isComposing ? "分隔" : "@"
+  }
+
   func standardButtonTextImageReplacement(for context: KeyboardContext) -> UIImage? {
     switch standardButtonText(for: context) {
 //    case "↵", "↳": return HamsterUIImage.shared.keyboardNewline(for: context.locale)
