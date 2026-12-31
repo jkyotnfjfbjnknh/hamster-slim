@@ -949,7 +949,9 @@ public extension RimeContext {
     self.suggestions = applyPrefixCandidates(to: candidates, currentKeys: currentT9Keys)
   }
 
-  /// 3.2.54: 九键键位前缀候选置前，并与 Rime 候选按 text 去重。
+  /// 3.2.54: 九键键位前缀候选与 Rime 候选按 text 去重。
+  /// 3.2.65: Rime 选中的候选（isAutocomplete，空格上屏的那个）排第一，
+  /// 前缀预测词紧随其后，其余 Rime 候选照原序跟在后面。
   @MainActor
   func applyPrefixCandidates(to candidates: [CandidateSuggestion], currentKeys: String) -> [CandidateSuggestion] {
     guard t9SchemaActive, currentKeys.count >= 4 else {
@@ -959,10 +961,24 @@ public extension RimeContext {
     let entries = t9PrefixLearningStore.suggestions(forPrefix: currentKeys, limit: 3)
     prefixCandidates = entries.map { $0.word }
     guard !entries.isEmpty else { return candidates }
+    let highlightedText = candidates.first(where: { $0.isAutocomplete })?.text
     let prefixTexts = Set(entries.map { $0.word })
-    let filtered = candidates.filter { !prefixTexts.contains($0.text) }
-    let prefixSuggestions = entries.enumerated().map { index, entry in
-      CandidateSuggestion(index: -(index + 1), label: "", text: entry.word)
+    var filtered = candidates.filter { !prefixTexts.contains($0.text) }
+    var prefixSuggestions = entries.enumerated().map { index, entry in
+      CandidateSuggestion(
+        index: -(index + 1),
+        label: "",
+        text: entry.word,
+        isAutocomplete: entry.word == highlightedText
+      )
+    }
+    if let highlightPosition = filtered.firstIndex(where: { $0.isAutocomplete }) {
+      let highlighted = filtered.remove(at: highlightPosition)
+      return [highlighted] + prefixSuggestions + filtered
+    }
+    if let prefixPosition = prefixSuggestions.firstIndex(where: { $0.isAutocomplete }) {
+      let highlighted = prefixSuggestions.remove(at: prefixPosition)
+      return [highlighted] + prefixSuggestions + filtered
     }
     return prefixSuggestions + filtered
   }

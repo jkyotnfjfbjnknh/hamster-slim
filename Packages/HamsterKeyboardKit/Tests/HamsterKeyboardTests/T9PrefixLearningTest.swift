@@ -97,6 +97,57 @@ final class T9PrefixLearningTest: XCTestCase {
     XCTAssertNil(store.entries["5555"])
   }
 
+  /// 3.2.65: Rime 选中的候选排第一，前缀预测词紧随其后。
+  /// 场景：打 6364（neng），选中「能」，预测「能不能」「孟村」不得抢到它前面。
+  @MainActor
+  func testHighlightedCandidateFirstThenPrefixSuggestions() {
+    let store = T9PrefixLearningStore(storeURL: nil)
+    for _ in 0..<3 { store.record(keys: "6364286364", word: "能不能") }
+    for _ in 0..<2 { store.record(keys: "6364286", word: "孟村") }
+
+    let context = RimeContext()
+    context.t9SchemaActive = true
+    context.t9PrefixLearningStoreStorage = store
+
+    let candidates = [
+      CandidateSuggestion(index: 0, label: "1", text: "能", isAutocomplete: true),
+      CandidateSuggestion(index: 1, label: "2", text: "梦"),
+      CandidateSuggestion(index: 2, label: "3", text: "猛"),
+      CandidateSuggestion(index: 3, label: "4", text: "蒙"),
+    ]
+    let result = context.applyPrefixCandidates(to: candidates, currentKeys: "6364")
+
+    XCTAssertEqual(result.map { $0.text }, ["能", "能不能", "孟村", "梦", "猛", "蒙"])
+    XCTAssertTrue(result[0].isAutocomplete)
+    XCTAssertEqual(result[0].index, 0)
+    // 前缀候选的负数索引编码不变，点选仍对得上 prefixCandidates。
+    XCTAssertEqual(result[1].index, -1)
+    XCTAssertEqual(result[2].index, -2)
+    XCTAssertEqual(context.prefixCandidates, ["能不能", "孟村"])
+  }
+
+  /// 3.2.65: 选中的候选本身就是预测词时，去重后它仍排第一且保留选中标记。
+  @MainActor
+  func testHighlightedPrefixWordStaysFirst() {
+    let store = T9PrefixLearningStore(storeURL: nil)
+    for _ in 0..<3 { store.record(keys: "6364286", word: "孟村") }
+    for _ in 0..<2 { store.record(keys: "6364286364", word: "能不能") }
+
+    let context = RimeContext()
+    context.t9SchemaActive = true
+    context.t9PrefixLearningStoreStorage = store
+
+    let candidates = [
+      CandidateSuggestion(index: 0, label: "1", text: "能不能", isAutocomplete: true),
+      CandidateSuggestion(index: 1, label: "2", text: "能"),
+    ]
+    let result = context.applyPrefixCandidates(to: candidates, currentKeys: "6364")
+
+    XCTAssertEqual(result.map { $0.text }, ["能不能", "孟村", "能"])
+    XCTAssertTrue(result[0].isAutocomplete)
+    XCTAssertEqual(result[0].index, -2)
+  }
+
   func testPersistenceRoundtrip() throws {
     let dir = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
