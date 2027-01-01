@@ -224,7 +224,7 @@ final class ClipboardHistoryPanelView: UIView, UITableViewDataSource, UITableVie
     deleteAction.backgroundColor = .systemRed
 
     let configuration = UISwipeActionsConfiguration(actions: [deleteAction])
-    configuration.allowsFullSwipe = false
+    configuration.performsFirstActionWithFullSwipe = false
     return configuration
   }
 
