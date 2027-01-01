@@ -171,6 +171,9 @@ public enum KeyboardAction: Codable, Hashable {
   /// AI 润色（3.2.43，液态玻璃九宫格底行空格左侧）
   case aiPolish
 
+  /// 剪贴板历史（3.2.66，液态玻璃九宫格底行第二键，原符号键位）
+  case clipboardHistory
+
   // 注意: 新增类型后补充 hash 代码
   public func hash(into hasher: inout Hasher) {
     switch self {
@@ -210,6 +213,7 @@ public enum KeyboardAction: Codable, Hashable {
     case .delimiter: hasher.combine("delimiter")
     case .shortCommand(let ls): hasher.combine("shortCommand(\(ls.rawValue))")
     case .aiPolish: hasher.combine("aiPolish")
+    case .clipboardHistory: hasher.combine("clipboardHistory")
     case .url(let url, let id): hasher.combine("url(\(url?.path ?? ""),\(id ?? ""))")
     }
   }
@@ -256,6 +260,7 @@ public enum KeyboardAction: Codable, Hashable {
     case (.delimiter, .delimiter): return true
     case (.shortCommand(let ls), .shortCommand(let rs)): return ls == rs
     case (.aiPolish, .aiPolish): return true
+    case (.clipboardHistory, .clipboardHistory): return true
     default: return false
     }
   }
@@ -435,6 +440,7 @@ public extension KeyboardAction {
     case .settings: return true
     case .tab: return true
     case .returnLastKeyboard: return true
+    case .clipboardHistory: return true
     default: return false
     }
   }

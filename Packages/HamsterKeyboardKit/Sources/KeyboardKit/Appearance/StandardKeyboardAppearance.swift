@@ -673,6 +673,10 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     if action == .aiPolish {
       return 16
     }
+    // 3.2.66：「历史」键字号比系统键（16pt）小一点。
+    if action == .clipboardHistory {
+      return 13
+    }
     // 豆包风格（r3 真机对照 3.2.1 同机截图按比例换算）：「123」17pt（19pt 时比真机大 11%）、「符号」15pt、
     // 其余切换键文字 17pt、回车文字 16pt（「换行」与真机一致）、字母 21pt 常规字重（23pt 中粗时大 9%、笔画偏粗）。
     // 豆包风格数字九宫格（IMG_1427）：数字与「.」20.5pt、「@」19pt；「空格」「返回」16pt 同 26 键回车，「符号」15pt。

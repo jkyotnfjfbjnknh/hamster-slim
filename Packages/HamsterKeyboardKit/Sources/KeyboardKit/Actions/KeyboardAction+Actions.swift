@@ -174,6 +174,7 @@ public extension KeyboardAction {
     case .cleanSpellingArea: return { $0?.resetInputEngine() }
     case .delimiter: return { $0?.insertText("'") }
     case .aiPolish: return { ($0 as? KeyboardInputViewController)?.handleAIPolishTap() }
+    case .clipboardHistory: return { ($0 as? KeyboardInputViewController)?.handleClipboardHistoryTap() }
     default: return nil
     }
   }

@@ -262,6 +262,9 @@ public class KeyboardContext: ObservableObject {
   /// 3.2.37: 粘贴板提示状态（预测栏前四字符、点选上屏）。
   public let pasteboardHintStore = PasteboardHintStore()
 
+  /// 3.2.66: 剪贴板历史（最多 50 条，App Group 文件持久化）。
+  public let clipboardHistoryStore = ClipboardHistoryStore()
+
   /**
    Hamster 应用配置
    */
