@@ -90,6 +90,21 @@ public final class PasteboardHintStore: ObservableObject {
     return true
   }
 
+  /// 3.2.66: 统一采集后直接展示提示（changeCount 记账与历史入库存由
+  /// 控制器采集入口负责，本方法只管预览展示，不写 UserDefaults）。
+  public func showHint(text: String) {
+    clearHint()
+    guard let preview = Self.previewText(from: text) else { return }
+    fullText = text
+    hintCandidate = CandidateSuggestion(
+      index: -1,
+      label: "",
+      text: text,
+      title: preview,
+      isPasteboardHint: true
+    )
+  }
+
   /// 点选粘贴项：把粘贴板全文上屏，随后该项消失，候选栏恢复正常。
   public func selectHint(into proxy: UITextDocumentProxy) {
     guard let text = fullText else { return }

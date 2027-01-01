@@ -59,7 +59,14 @@ public extension KeyboardAction {
       return char
     case .emoji(let emoji): return emoji.char
     case .emojiCategory(let cat): return cat.fallbackDisplayEmoji.char
-    case .keyboardType(let type): return type.standardButtonText(for: context)
+    case .keyboardType(let type):
+      // 3.2.66：液态玻璃中文九键底行第一键改名「数/符」（进数字九宫格，
+      // 里面仍可进分类符号键盘）；其他键盘的「123」不动。
+      if type == .numericNineGrid, context.keyboardType.isChineseNineGrid,
+         context.isLiquidGlassEnabled {
+        return "数/符"
+      }
+      return type.standardButtonText(for: context)
 //    case .nextLocale: return context.locale.languageCode?.uppercased()
     case .primary(let type): return type.standardButtonText()
     case .space:
@@ -74,6 +81,7 @@ public extension KeyboardAction {
     case .cleanSpellingArea: return "重输"
     case .delimiter: return "分词"
     case .aiPolish: return "AI"
+    case .clipboardHistory: return "历史"
     default: return nil
     }
   }

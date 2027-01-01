@@ -279,6 +279,31 @@ class KeyboardRootView: NibLessView {
     primaryKeyboardView.isHidden = false
   }
 
+  // MARK: - 剪贴板历史全键盘面板（3.2.66）
+
+  private var clipboardHistoryPanelView: UIView?
+
+  /// 显示剪贴板历史面板，占满整个键盘（隐藏工具栏与主键盘，仿 AI 润色面板）。
+  func showClipboardHistoryPanel(_ panel: UIView) {
+    clipboardHistoryPanelView?.removeFromSuperview()
+    panel.frame = bounds.inset(by: UIEdgeInsets(top: 8, left: 8, bottom: 0, right: 8))
+    panel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    addSubview(panel)
+    bringSubviewToFront(panel)
+    clipboardHistoryPanelView = panel
+    toolbarView.isHidden = true
+    primaryKeyboardView.isHidden = true
+    panel.setNeedsLayout()
+    panel.layoutIfNeeded()
+  }
+
+  func hideClipboardHistoryPanel() {
+    clipboardHistoryPanelView?.removeFromSuperview()
+    clipboardHistoryPanelView = nil
+    toolbarView.isHidden = false
+    primaryKeyboardView.isHidden = false
+  }
+
   deinit {
     subviews.forEach { $0.removeFromSuperview() }
   }

@@ -93,6 +93,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     super.viewWillDisappear(animated)
     // 3.2.46: 键盘消失/切换时收尾 AI 润色面板与在途请求（取消并清理状态）。
     finishAIPolishOnDisappear()
+    // 3.2.66: 键盘消失时收起剪贴板历史面板。
+    finishClipboardHistoryOnDisappear()
     // 3.2.39: 键盘消失时记住当前布局，下次弹出恢复（豆包分支不碰）。
     keyboardContext.saveLastKeyboardTypeIfNeeded()
     // 3.2.7：键盘收起时把学到的词备份到组里（需要完全访问；内容没变不拷），
@@ -103,15 +105,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   /// 3.2.37: 键盘弹出时检查粘贴板：changeCount 变了且内容非空才在预测栏展示前四字。
+  /// 3.2.66: 与剪贴板历史共用统一采集入口（入历史 + 展示提示，一次记账）。
   /// 只读 changeCount 不触发粘贴横幅；未变不读内容。豆包分支不碰。
   private func refreshPasteboardHintOnAppear() {
-    guard !keyboardContext.isDoubaoStyleEnabled else { return }
-    let pasteboard = UIPasteboard.general
-    keyboardContext.pasteboardHintStore.refreshForKeyboardAppearance(
-      changeCount: pasteboard.changeCount,
-      hasFullAccess: hasFullAccess,
-      readText: { pasteboard.string }
-    )
+    captureClipboardIfNeeded(showHint: true)
   }
 
   override open func viewDidAppear(_ animated: Bool) {

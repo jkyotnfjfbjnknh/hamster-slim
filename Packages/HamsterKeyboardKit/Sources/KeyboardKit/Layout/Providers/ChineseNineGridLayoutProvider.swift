@@ -54,6 +54,11 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
     let row = actions[3]
     guard context.isLiquidGlassEnabled else { return row }
     var result = row
+    // 3.2.66：液态玻璃底行第二键由符号键（#+=）改为剪贴板历史；
+    // 符号入口保留在数字九宫格内部。豆包等其他风格保持原样。
+    if let symbolIndex = result.firstIndex(of: .keyboardType(.classifySymbolic)) {
+      result[symbolIndex] = .clipboardHistory
+    }
     if let spaceIndex = result.firstIndex(of: .space) {
       result.insert(.aiPolish, at: spaceIndex)
     }

@@ -44,9 +44,10 @@ final class NineGridGlobeKeyTest: XCTestCase {
     XCTAssertEqual(rows.count, 4)
 
     let bottom = try XCTUnwrap(rows.last)
+    // 3.2.66：底行第二键由符号键改为剪贴板历史。
     XCTAssertEqual(bottom, [
       .keyboardType(.numericNineGrid),
-      .keyboardType(.classifySymbolic),
+      .clipboardHistory,
       .aiPolish,
       .space,
       .keyboardType(.alphabetic(.lowercased)),
@@ -89,7 +90,7 @@ final class NineGridGlobeKeyTest: XCTestCase {
       XCTAssertEqual(lowerSystem, 0.13, accuracy: 0.0001)
 
       // 与 ChineseNineGridKeyboard 的约束口径一致：底行固定宽 =
-      // 123（small）+ #+=（lowerSystem）+ AI（lowerSystem）+ 地球（lowerSystem）
+      // 数/符（small）+ 历史（lowerSystem）+ AI（lowerSystem）+ 地球（lowerSystem）
       // + 右列回车（small），空格键不设固定宽、吃掉剩余宽度；合计 1.0，不溢出。
       let fixedWidth = small + lowerSystem * 3 + small
       XCTAssertLessThan(fixedWidth, 1)
